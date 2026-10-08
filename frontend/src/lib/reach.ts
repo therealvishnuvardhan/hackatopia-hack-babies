@@ -25,6 +25,14 @@ export const STATUS_CLASS: Record<RunStatus, string> = {
   failed: "border-red-500/30 bg-red-500/15 text-red-400",
 };
 
+/** Chart fills. Validated together on the dark card surface (CVD and normal-vision separation). */
+export const CHART = {
+  L2: "#d03b3b",        // reachable
+  L1: "#c98500",        // imported
+  L0: "#52525b",        // not reachable: de-emphasised on purpose
+  magnitude: "#3987e5", // single-hue bars
+} as const;
+
 export function cvssClass(score: number): string {
   return score >= 9 ? "text-red-400" : score >= 7 ? "text-orange-400" : score >= 4 ? "text-amber-400" : "text-muted-foreground";
 }

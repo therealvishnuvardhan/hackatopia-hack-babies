@@ -7,7 +7,7 @@ import json
 from functools import lru_cache
 
 from app import config, stubs
-from app.tools import ast_scanner, llm, osv, packages
+from app.tools import ast_scanner, callgraph, llm, osv, packages
 from app.tools.versions import normalize
 
 
@@ -41,7 +41,8 @@ def vulnerable_functions(finding: dict, venv_dir: str | None, allow_llm: bool = 
 
 
 def analyse(finding: dict, repo_dir: str | None, venv_dir: str | None, allow_llm: bool = True) -> dict:
-    result = {"finding_id": finding["id"], "level": "L1", "functions": [], "evidence": [], "note": None}
+    result = {"finding_id": finding["id"], "level": "L1", "functions": [], "evidence": [], "note": None,
+              "path": []}
     if not repo_dir:
         result["note"] = "source unavailable; assumed imported"
         return result
@@ -55,8 +56,21 @@ def analyse(finding: dict, repo_dir: str | None, venv_dir: str | None, allow_llm
     scan = ast_scanner.scan(repo_dir, roots, functions)
     result["functions"] = functions
 
-    if scan["calls"]:                                    # vulnerable function called
+    if scan["calls"]:                                    # vulnerable function called directly
         result.update(level="L2", evidence=scan["calls"])
+        return result
+
+    # Indirect: the application calls a public function of the package whose own code reaches
+    # the vulnerable function (static call graph of the installed package).
+    entries = callgraph.entry_points(venv_dir, finding["package"], functions) if functions else {}
+    indirect = ast_scanner.scan(repo_dir, roots, callgraph.entry_names(entries))["calls"] if entries else []
+    if indirect:
+        called = indirect[0]["call"]
+        path = callgraph.path_for(entries, called) or []
+        if not path or path[0].split(".")[-1] != called.split(".")[-1] or len(called.split(".")) > 2:
+            path = [called, *path]                       # show what the application wrote first
+        result.update(level="L2", evidence=indirect, path=path,
+                      note=f"reached indirectly through {called}")
     elif scan["safe_calls"]:                             # FR-15: called, but only in a known-safe way
         result.update(level="L1", evidence=scan["safe_calls"],
                       note="downgraded: " + "; ".join(scan["safe_notes"]))

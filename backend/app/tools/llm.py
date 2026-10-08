@@ -169,3 +169,30 @@ def draft_pr_text(facts: dict) -> PrText | None:
         "Never mention packages, versions or CVE ids that are not in the facts.",
         key,
     )
+
+
+# --- Call site 4: rewrite one function (code_fix agent) --------------------------------------------------
+
+class RewrittenFunction(BaseModel):
+    changed: bool = Field(description="False if the problem cannot be fixed by editing this function.")
+    code: str = Field(description="The complete rewritten function, starting at column 0, with its decorators.")
+    new_imports: list[str] = Field(default_factory=list, description="Import statements the rewrite needs, one per item.")
+    explanation: str = Field(description="One sentence on what changed and why behaviour is preserved.")
+
+
+def rewrite_function(facts: dict) -> RewrittenFunction | None:
+    """Proposal only. The caller checks syntax, signature and that the flagged call is gone."""
+    import json
+
+    key = json.dumps(facts, sort_keys=True)
+    return structured(
+        "rewrite", key, RewrittenFunction,
+        "You are a careful Python engineer. Rewrite the given function so it no longer uses the listed "
+        "problematic APIs, following the advice given for each. First understand what the function does; "
+        "the rewrite must keep the same name, parameters, return values and observable behaviour. Change "
+        "only what is needed. Return the whole function starting at column 0, including decorators. "
+        "Put any new imports in new_imports, not inside the function, unless they were already inside. "
+        "If the problem can only be fixed by upgrading the package and not by editing this code, "
+        "set changed to false.",
+        key,
+    )

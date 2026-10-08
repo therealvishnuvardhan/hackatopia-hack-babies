@@ -12,6 +12,7 @@ from app.agents.triage import ID_PATTERN
 from app.state import AuditState
 from app.tools import llm
 from app.tools.syft import MANIFEST
+from app.tools.textio import read_source, to_source
 from app.tools.versions import highest, is_major_bump, newer_than, normalize, parse
 
 LEVEL_ORDER = {"L0": 0, "L1": 1, "L2": 2}
@@ -192,21 +193,21 @@ def remediation_node(state: AuditState) -> dict:
     scored = state.get("scored", [])
     result = plan(scored, state.get("bad_versions", []), first_attempt=state.get("verifier_attempts", 0) == 0)
 
-    original = ""
+    original, newline = "", "\n"
     if state.get("repo_dir"):
         manifest = Path(state["repo_dir"]) / MANIFEST
         if manifest.exists():
-            original = manifest.read_text(encoding="utf-8", errors="replace")
+            original, newline = read_source(manifest)
     patched = patch_manifest(original, result["changes"]) if result["changes"] else original
     title, body = pr_text(result, scored)
     return {
-        "patched_manifest": patched,
+        "patched_manifest": to_source(patched, newline),   # keep the file's own line endings
         "remediation": {**result, "diff": unified_diff(original, patched), "pr_title": title, "pr_body": body},
     }
 
 
 def route_after_remediation(state: AuditState) -> str:
-    return "verifier" if state["remediation"]["changes"] else "report"
+    return "verifier" if state["remediation"]["changes"] else "code_fix"
 
 
 def describe(state: dict, update: dict) -> tuple[str, str]:

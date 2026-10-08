@@ -1,4 +1,4 @@
-import { ExternalLink, FileCode } from "lucide-react";
+import { ArrowDown, ExternalLink, FileCode } from "lucide-react";
 import type { ReactNode } from "react";
 import type { ScoredFinding } from "../types";
 import { Badge } from "@/components/ui/badge";
@@ -52,7 +52,24 @@ export default function EvidenceRow({ item, repoUrl }: { item: ScoredFinding; re
               ))}
             </ul>
           )}
-          {reach.note && reach.evidence.length > 0 && <p className="mt-2 text-xs text-muted-foreground">Note: {reach.note}</p>}
+          {reach.path.length > 1 && (
+            <div className="mt-3">
+              <p className="mb-1.5 text-xs text-muted-foreground">
+                Not called directly: your code calls <code className="font-mono text-foreground">{reach.path[0]}</code>, which reaches the
+                vulnerable function through the library itself.
+              </p>
+              <ol className="flex flex-col items-start gap-0.5 rounded-md border bg-background p-2 font-mono text-xs">
+                {reach.path.map((step, i) => (
+                  <li key={i} className="flex flex-col items-start gap-0.5">
+                    {i > 0 && <ArrowDown className="ml-2 size-3 text-muted-foreground" />}
+                    <span className={cn("rounded px-1.5 py-0.5", i === 0 ? "bg-muted" : i === reach.path.length - 1 ? "bg-red-500/15 text-red-400" : "")}>{step}</span>
+                  </li>
+                ))}
+              </ol>
+              <p className="mt-1.5 text-[11px] text-muted-foreground">Static, name-based call graph of the installed package: evidence for review, not a proof.</p>
+            </div>
+          )}
+          {reach.note && reach.evidence.length > 0 && reach.path.length <= 1 && <p className="mt-2 text-xs text-muted-foreground">Note: {reach.note}</p>}
         </div>
 
         <div className="min-w-0">

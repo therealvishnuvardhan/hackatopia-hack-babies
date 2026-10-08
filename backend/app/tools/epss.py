@@ -1,5 +1,6 @@
 """EPSS exploit probability (FR-8). https://api.first.org/data/v1/epss"""
 import httpx
+from langsmith import traceable
 
 from app.config import HTTP_TIMEOUT
 from app.tools import cache
@@ -14,6 +15,7 @@ def _fetch(cves: list[str]) -> dict[str, float]:
     return {row["cve"]: float(row["epss"]) for row in r.json().get("data", [])}
 
 
+@traceable(name="epss_scores", run_type="tool")
 def epss_scores(cves: list[str]) -> dict[str, float]:
     """{cve: probability}. CVEs unknown to EPSS, or unreachable offline, are simply absent."""
     cves = sorted(set(cves))

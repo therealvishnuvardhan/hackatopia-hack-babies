@@ -12,7 +12,9 @@ def vuln_intel_node(state: AuditState) -> dict:
         findings = sorted(stubs.FINDINGS, key=lambda f: -f["cvss"])[: config.MAX_FANOUT]
         return {"findings": findings}
 
-    components = state.get("components", [])
+    # Packages installed from a repository or URL are not PyPI releases: looking them up by name
+    # would match an unrelated PyPI project, so they are listed in the SBOM but not checked here.
+    components = [c for c in state.get("components", []) if c.get("source", "pypi") == "pypi"]
     by_key = {(c["name"], c["version"]): c for c in components}
     hits = osv.query_batch(components)                                   # FR-5: one batch request
     pairs = [(by_key[key], vid) for key, ids in hits.items() for vid in ids]

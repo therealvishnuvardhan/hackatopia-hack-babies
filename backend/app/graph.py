@@ -3,14 +3,13 @@
 START -> sbom -> vuln_intel -> [reachability x N] -> triage -> remediation -> verifier
                                                                   ^            |
                                                                   +-- retry ---+   (max 2)
-verifier ok -> human_gate (interrupt) -> open_pr | rejected
+verifier ok -> code_fix (rewrite functions) -> human_gate (interrupt) -> open_pr | rejected
 """
-from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
-from app import config
-from app.agents import open_pr, reachability, remediation, sbom, triage, verifier, vuln_intel
+from app import config, db
+from app.agents import code_fix, open_pr, reachability, remediation, sbom, triage, verifier, vuln_intel
 from app.agents.human_gate import human_gate_node, route_after_gate
 from app.events import traced
 from app.state import AuditState
@@ -54,6 +53,7 @@ def build_graph():
     g.add_node("triage", traced("triage", triage.describe)(triage.triage_node))
     g.add_node("remediation", traced("remediation", remediation.describe)(remediation.remediation_node))
     g.add_node("verifier", traced("verifier", verifier.describe)(verifier.verifier_node))
+    g.add_node("code_fix", traced("code_fix", code_fix.describe)(code_fix.code_fix_node))
     g.add_node("human_gate", human_gate_node)
     g.add_node("open_pr", traced("open_pr", open_pr.describe)(open_pr.open_pr_node))
     g.add_node("give_up", give_up_node)
@@ -66,14 +66,18 @@ def build_graph():
     g.add_edge("reachability", "triage")
     g.add_edge("triage", "remediation")
     g.add_conditional_edges("remediation", remediation.route_after_remediation,
-                            {"verifier": "verifier", "report": "report"})
+                            {"verifier": "verifier", "code_fix": "code_fix"})
     g.add_conditional_edges("verifier", verifier.route_after_verifier,
-                            {"human_gate": "human_gate", "remediation": "remediation", "give_up": "give_up"})
+                            {"code_fix": "code_fix", "remediation": "remediation", "give_up": "give_up"})
+    g.add_conditional_edges("code_fix", code_fix.route_after_code_fix,
+                            {"human_gate": "human_gate", "report": "report"})
     g.add_conditional_edges("human_gate", route_after_gate, {"open_pr": "open_pr", "rejected": "rejected"})
     for terminal in ("open_pr", "rejected", "give_up", "report"):
         g.add_edge(terminal, END)
 
-    return g.compile(checkpointer=MemorySaver())
+    # Checkpoints live in the database (Neon, or local SQLite), so an audit waiting at the human
+    # gate survives a backend restart and can still be approved.
+    return g.compile(checkpointer=db.get().checkpointer())
 
 
 graph = build_graph()

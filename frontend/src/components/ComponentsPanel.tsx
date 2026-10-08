@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronRight, CornerDownRight } from "lucide-react";
+import { ChevronRight, CornerDownRight, GitBranch } from "lucide-react";
 import type { Component, ScoredFinding } from "../types";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,6 +29,8 @@ export default function ComponentsPanel({ components, scored }: { components: Co
   const known = new Set(components.map((c) => c.name));
   const orphans = components.filter((c) => !c.direct && !c.parents.some((p) => known.has(p)));
 
+  const external = components.filter((c) => c.source !== "pypi").length;
+
   const renderNode = (c: Component, depth: number, trail: string[]) => {
     const kids = (children.get(c.name) ?? []).filter((k) => !trail.includes(k.name));
     if (!matches(c) && !kids.some(matches)) return null;
@@ -40,6 +42,12 @@ export default function ComponentsPanel({ components, scored }: { components: Co
           <span className="font-medium">{c.name}</span>
           <span className="font-mono text-xs text-muted-foreground">{c.version}</span>
           {depth === 0 && c.direct && <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">direct</Badge>}
+          {c.source !== "pypi" && (
+            <Badge variant="outline" className="h-4 gap-1 border-sky-500/30 bg-sky-500/15 px-1.5 text-[10px] text-sky-400"
+                   title={`Installed from ${c.source_url ?? "a repository"}. Not a PyPI release, so it is not checked against OSV.`}>
+              <GitBranch /> {c.source === "vcs" ? "from repository" : "from URL"} · not checked
+            </Badge>
+          )}
           {n ? (
             <Badge variant="outline" className="h-4 border-red-500/30 bg-red-500/15 px-1.5 text-[10px] text-red-400">
               {n} {n === 1 ? "vulnerability" : "vulnerabilities"}
@@ -60,7 +68,7 @@ export default function ComponentsPanel({ components, scored }: { components: Co
             <CardTitle>Software bill of materials</CardTitle>
           </CollapsibleTrigger>
           <CardDescription className="pl-6">
-            {components.length} components, {roots.length} direct
+            {components.length} components, {roots.length} direct{external ? `, ${external} from other repositories (not checked against OSV)` : ""}
           </CardDescription>
         </CardHeader>
         <CollapsibleContent>

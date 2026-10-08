@@ -1,9 +1,9 @@
-"""Disk cache for every external response (FR-9, NFR-2)."""
+"""Cache for every external response and LLM output (FR-9, NFR-2), kept in the database so it
+is shared across restarts and machines."""
 import hashlib
-import json
 from typing import Callable
 
-from app.config import CACHE_DIR, OFFLINE
+from app import config, db
 
 _MISS = object()
 
@@ -12,24 +12,23 @@ class OfflineMiss(RuntimeError):
     """OFFLINE=true and the response was never cached."""
 
 
-def _path(namespace: str, key: str):
-    return CACHE_DIR / namespace / (hashlib.sha256(key.encode()).hexdigest()[:24] + ".json")
+def _key(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()[:32]
 
 
 def get(namespace: str, key: str, default=None):
-    p = _path(namespace, key)
-    if not p.exists():
-        return default
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        hit = db.kv_get("cache", namespace, _key(key))
+    except Exception:  # noqa: BLE001 - a cache that cannot be read is a miss, never an error
         return default
+    return default if hit is None else hit["v"]
 
 
 def put(namespace: str, key: str, value) -> None:
-    p = _path(namespace, key)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(value), encoding="utf-8")
+    try:
+        db.kv_put("cache", namespace, _key(key), {"v": value})   # wrapped: a cached null stays a hit
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def cached(namespace: str, key: str, fetch: Callable[[], object]):
@@ -37,7 +36,7 @@ def cached(namespace: str, key: str, fetch: Callable[[], object]):
     hit = get(namespace, key, _MISS)
     if hit is not _MISS:
         return hit
-    if OFFLINE:
+    if config.OFFLINE:
         raise OfflineMiss(f"{namespace}:{key} not cached")
     value = fetch()
     put(namespace, key, value)

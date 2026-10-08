@@ -1,5 +1,6 @@
 """CISA Known Exploited Vulnerabilities catalogue (FR-8)."""
 import httpx
+from langsmith import traceable
 
 from app.config import HTTP_TIMEOUT
 from app.tools import cache
@@ -13,6 +14,7 @@ def _fetch() -> list[str]:
     return [v["cveID"] for v in r.json()["vulnerabilities"]]
 
 
+@traceable(name="cisa_kev", run_type="tool")
 def kev_set() -> set[str]:
     """All KEV CVE ids; empty when the feed is unreachable and was never cached."""
     try:

@@ -8,3 +8,5 @@ dist/
 .pytest_cache/
 backend/cache/*
 !backend/cache/.gitkeep
+backend/data/
+backend/logs/

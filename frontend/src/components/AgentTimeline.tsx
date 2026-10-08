@@ -18,6 +18,7 @@ const AGENTS: { id: AgentName; label: string; llm?: boolean; hint: string }[] = 
   { id: "triage", label: "Risk Triage", llm: true, hint: "Score and rank" },
   { id: "remediation", label: "Remediation", llm: true, hint: "Choose safe versions, draft PR" },
   { id: "verifier", label: "Verifier", hint: "Re-check OSV, dry-run install" },
+  { id: "code_fix", label: "Code Fix", llm: true, hint: "Rewrite vulnerable and deprecated calls" },
   { id: "human_gate", label: "Human Gate", hint: "Your approval" },
   { id: "open_pr", label: "Open PR", hint: "Branch, commit, pull request" },
 ];
@@ -68,10 +69,10 @@ export default function AgentTimeline({ events, scored }: Props) {
   const levelOf = new Map<string, ReachLevel>(scored.map((s) => [s.finding.id, s.reach.level]));
 
   return (
-    <Card className="lg:sticky lg:top-20">
+    <Card>
       <CardHeader>
         <CardTitle>Agents</CardTitle>
-        <CardDescription>Eight agents sharing one state, orchestrated with LangGraph.</CardDescription>
+        <CardDescription>Agents sharing one state, orchestrated with LangGraph.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
         <ol>

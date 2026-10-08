@@ -28,15 +28,15 @@ VULNS = {("pyyaml", "5.3"): ["GHSA-8q59-q68h-6hv4", "PYSEC-2021-142"],
 def world(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     (repo / "app").mkdir(parents=True)
-    (repo / "requirements.txt").write_text("PyYAML==5.3\nrequests==2.25.0\n")
-    (repo / "app" / "config_loader.py").write_text("import yaml\n\n\ndef load(f):\n    return yaml.load(f)\n")
+    (repo / "requirements.txt").write_bytes(b"PyYAML==5.3\nrequests==2.25.0\n")
+    (repo / "app" / "config_loader.py").write_bytes(b"import yaml\n\n\ndef load(f):\n    return yaml.load(f)\n")
     components = [
         {"name": "pyyaml", "version": "5.3", "direct": True, "parents": []},
         {"name": "pillow", "version": "8.0.0", "direct": False, "parents": ["reportlab"]},
         {"name": "requests", "version": "2.25.0", "direct": True, "parents": []},
     ]
     monkeypatch.setattr(config, "STUBS", {k: False for k in config.STUBS})
-    monkeypatch.setattr("app.tools.syft.components_for", lambda url, progress=None: {
+    monkeypatch.setattr("app.tools.syft.components_for", lambda url, progress=None, token="": {
         "components": components, "source": "test", "repo_dir": str(repo), "venv_dir": None, "installed": False})
     monkeypatch.setattr("app.tools.osv.query_batch", lambda comps: {
         (c["name"], c["version"]): VULNS.get((c["name"], c["version"]), []) for c in comps})
@@ -46,7 +46,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr("app.agents.verifier.dry_run", lambda text, venv: {"ok": True, "output": ""})
     opened = []
     monkeypatch.setattr("app.tools.github.create_branch_commit_pr",
-                        lambda url, manifest, title, body, token: opened.append(manifest) or "https://github.com/o/r/pull/7")
+                        lambda url, files, title, body, token: opened.append(files) or "https://github.com/o/r/pull/7")
     return opened
 
 
@@ -63,7 +63,7 @@ def test_reachable_finding_outranks_higher_cvss_and_pr_opens(world):
     assert len(state["findings"]) == 2                                   # GHSA + PYSEC merged (FR-6)
     assert top["finding"]["package"] == "pyyaml" and top["reach"]["level"] == "L2"   # AC-1
     assert top["reach"]["evidence"] == [{"file": "app/config_loader.py", "line": 5,
-                                         "snippet": "return yaml.load(f)"}]       # AC-2
+                                         "snippet": "return yaml.load(f)", "call": "yaml.load"}]       # AC-2
     assert second["finding"]["cvss"] > top["finding"]["cvss"] and second["reach"]["level"] == "L0"
     assert top["explanation"]
 
@@ -75,7 +75,13 @@ def test_reachable_finding_outranks_higher_cvss_and_pr_opens(world):
 
     out = graph.invoke(Command(resume={"approved": True}), cfg)
     assert out["pr_url"] == "https://github.com/o/r/pull/7"
-    assert world == ["PyYAML==5.4\nrequests==2.25.0\n"]
+    assert world[0]["requirements.txt"] == "PyYAML==5.4\nrequests==2.25.0\n"
+    # the vulnerable call is rewritten too, and committed in the same pull request
+    assert "return yaml.safe_load(f)" in world[0]["app/config_loader.py"]
+    fix = out["code_fixes"][0]
+    assert fix["file"] == "app/config_loader.py" and fix["changes"][0]["function"] == "load"
+    assert fix["changes"][0]["issues"][0]["kind"] == "vulnerable" and "+    return yaml.safe_load(f)" in fix["diff"]
+    assert "### Code changes" in out["remediation"]["pr_body"]
 
 
 def test_critic_loop_recovers_from_forced_bad_version(world, monkeypatch):
@@ -93,7 +99,26 @@ def test_unresolvable_fix_ends_in_report_without_pr(world, monkeypatch):
     _, state = run("real-unresolvable")
     r = state["remediation"]
     assert r["changes"] == [] and [c["package"] for c in r["manual_review"]] == ["pyyaml"]
-    assert state["status"] == "completed" and state.get("pr_url") is None and world == []
+    # the pin cannot be bumped, but the unsafe call can still be rewritten, so a PR is still offered
+    assert state["code_fixes"] and state.get("pr_url") is None and world == []
+    assert r["pr_title"] == "fix: replace deprecated and vulnerable API calls"
+
+
+def test_crlf_files_keep_their_line_endings(world, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / "requirements.txt").write_bytes(b"PyYAML==5.3\r\nrequests==2.25.0\r\n")
+    (repo / "app" / "config_loader.py").write_bytes(b"import yaml\r\n\r\n\r\ndef load(f):\r\n    return yaml.load(f)\r\n")
+    _, state = run("real-crlf")
+    assert state["patched_manifest"] == "PyYAML==5.4\r\nrequests==2.25.0\r\n"
+    assert state["patched_files"]["app/config_loader.py"].endswith("    return yaml.safe_load(f)\r\n")
+    assert "\r" not in state["remediation"]["diff"]
+
+
+def test_nothing_to_patch_and_nothing_to_rewrite_ends_in_a_report(world, tmp_path):
+    (tmp_path / "repo" / "app" / "config_loader.py").write_bytes(b"import json\n")   # nothing imports yaml now
+    _, state = run("real-clean")
+    assert state["remediation"]["changes"] == [] and state["code_fixes"] == []
+    assert state["status"] == "completed" and world == []
 
 
 def test_verifier_stops_after_max_retries():

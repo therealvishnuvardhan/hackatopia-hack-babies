@@ -20,6 +20,9 @@ class AuditState(TypedDict, total=False):
     verifier_attempts: int
     # versions the verifier rejected: {"package", "version", "reason", "suggest"}
     bad_versions: list[dict]
+    code_fixes: list[dict]             # schemas.CodeFix
+    patched_files: dict[str, str]      # repo-relative path -> full rewritten source
+    since_last: Optional[dict]         # schemas.SinceLast
     approved: Optional[bool]
     pr_url: Optional[str]
     status: str                        # schemas.RunStatus

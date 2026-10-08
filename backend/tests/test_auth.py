@@ -14,7 +14,7 @@ def oauth(monkeypatch):
     monkeypatch.setattr(config, "GITHUB_CLIENT_ID", "cid")
     monkeypatch.setattr(config, "GITHUB_CLIENT_SECRET", "secret")
     monkeypatch.setattr(config, "GITHUB_TOKEN", "")
-    auth.SESSIONS.clear()
+    auth._session_cache.clear()
     auth.RUN_TOKENS.clear()
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -51,8 +51,8 @@ def test_login_roundtrip_keeps_token_server_side(oauth):
         me = client.get("/auth/me").json()
         assert me["authenticated"] and me["user"]["login"] == "octo"
         assert "gho_user_token" not in client.get("/auth/me").text             # NFR-4
-        assert client.get("/auth/repos").json()[0] == {
-            "full_name": "octo/demo", "html_url": "u", "language": "Python", "can_push": True}
+        repo = client.get("/auth/repos").json()[0]
+        assert repo["full_name"] == "octo/demo" and repo["can_push"] and repo["private"] is False
         client.post("/auth/logout")
         assert not client.get("/auth/me").json()["authenticated"]
         assert client.get("/auth/repos").status_code == 401

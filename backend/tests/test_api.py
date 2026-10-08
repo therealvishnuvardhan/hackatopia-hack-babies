@@ -3,6 +3,7 @@ import time
 
 from fastapi.testclient import TestClient
 
+from app import runs
 from app.main import app
 
 
@@ -46,6 +47,15 @@ def test_full_flow_over_http(stubs):
         assert snap["pr_url"]
         assert client.post(f"/audit/{run_id}/decision", json={"approved": True}).status_code == 409
         assert sse(client, run_id)[-1] == ("done", {"status": "completed"})
+
+        # history: listed while in memory, and still served from disk after a restart
+        row = client.get("/audits").json()[0]
+        assert row["run_id"] == run_id and row["status"] == "completed" and row["l2"] == 1 and row["changes"] == 1
+        runs.RUNS.clear()
+        assert client.get("/audits").json()[0]["run_id"] == run_id
+        assert client.get(f"/audit/{run_id}").json()["pr_url"] == snap["pr_url"]
+        assert sse(client, run_id)[-1] == ("done", {"status": "completed"})
+        assert client.post(f"/audit/{run_id}/decision", json={"approved": True}).status_code == 404
 
 
 def test_validation_and_404():

@@ -11,8 +11,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+from langsmith import traceable
 from packaging.requirements import InvalidRequirement, Requirement
 
 from app import config
@@ -20,6 +22,7 @@ from app.tools import cache
 from app.tools.versions import normalize
 
 MANIFEST = "requirements.txt"
+LAST_USED = ".last_used"
 TOOLING = {"pip", "setuptools", "wheel", "pipdeptree", "distribute"}
 GITHUB_URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$")
 
@@ -40,9 +43,19 @@ def venv_python(venv_dir: str | Path) -> Path:
     return v / "Scripts" / "python.exe" if os.name == "nt" else v / "bin" / "python"
 
 
-def _run(cmd: list[str], timeout: int, cwd: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd,
-                          encoding="utf-8", errors="replace")
+def _run(cmd: list[str], timeout: int, cwd: str | None = None, token: str = "") -> subprocess.CompletedProcess:
+    """Run a subprocess. With a GitHub token, git (also when pip calls it) authenticates to
+    github.com through environment-only config, and the token is scrubbed from captured output."""
+    env = None
+    if token:
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_COUNT": "1",
+               "GIT_CONFIG_KEY_0": f"url.https://x-access-token:{token}@github.com/.insteadOf",
+               "GIT_CONFIG_VALUE_0": "https://github.com/"}
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env,
+                       encoding="utf-8", errors="replace")
+    if token:
+        r.stdout, r.stderr = (r.stdout or "").replace(token, "***"), (r.stderr or "").replace(token, "***")
+    return r
 
 
 def _rmtree(path: Path) -> None:
@@ -67,7 +80,61 @@ def parse_manifest(text: str) -> list[Requirement]:
     return reqs
 
 
-def prepare_workspace(repo_url: str, progress=lambda msg: None) -> dict:
+VCS_PREFIXES = ("git+", "hg+", "svn+", "bzr+")
+
+
+def requirement_lines(text: str) -> list[str]:
+    """Installable lines of a requirements file: comments, blanks and pip options removed."""
+    out = []
+    for raw in text.splitlines():
+        line = raw.split(" #")[0].strip()
+        if line.startswith("-e "):
+            line = line[3:].strip()
+        if line and not line.startswith(("#", "-")):
+            out.append(line)
+    return out
+
+
+def repository_requirements(text: str) -> list[dict]:
+    """Dependencies installed from a repository or URL instead of PyPI:
+    `git+https://github.com/org/lib@v1#egg=lib`, `lib @ git+https://...`, `https://host/lib.whl`.
+    Returns [{"name", "url", "source"}] with source "vcs" or "url"."""
+    found = []
+    for line in requirement_lines(text):
+        name, _, url = line.partition(" @ ") if " @ " in line else ("", "", line)
+        url = url.strip()
+        if not url.startswith((*VCS_PREFIXES, "http://", "https://")):
+            continue
+        if "#egg=" in url:
+            name = url.split("#egg=")[1].split("&")[0]
+        if not name:
+            tail = url.split("#")[0].rstrip("/").split("/")[-1]
+            name = re.split(r"@|\.git|\.tar|\.zip|\.whl|-\d", tail)[0]
+        found.append({"name": normalize(name.split("[")[0].strip()), "url": url.split("#")[0],
+                      "source": "vcs" if url.startswith(VCS_PREFIXES) else "url"})
+    return found
+
+
+def cleanup_workspaces(max_age_days: float | None = None) -> int:
+    """Delete clones and venvs whose last audit is older than WORKSPACE_TTL_DAYS. Returns how many."""
+    ttl = (config.WORKSPACE_TTL_DAYS if max_age_days is None else max_age_days) * 86400
+    if ttl <= 0 or not config.WORK_DIR.is_dir():
+        return 0
+    removed, cutoff = 0, time.time() - ttl
+    for work in config.WORK_DIR.iterdir():
+        if not work.is_dir():
+            continue
+        stamp = work / LAST_USED
+        used = stamp.stat().st_mtime if stamp.exists() else work.stat().st_mtime
+        if used < cutoff:
+            _rmtree(work)
+            removed += 1
+    return removed
+
+
+# The GitHub token must never reach a trace: only the repository URL is recorded as input.
+@traceable(name="prepare_workspace", run_type="tool", process_inputs=lambda i: {"repo_url": i.get("repo_url")})
+def prepare_workspace(repo_url: str, progress=lambda msg: None, token: str = "") -> dict:
     """Clone + install. Returns {"repo_dir", "venv_dir", "installed"}.
 
     The workspace is keyed by repo URL and reused: offline runs use the last clone, and the
@@ -77,21 +144,27 @@ def prepare_workspace(repo_url: str, progress=lambda msg: None) -> dict:
     work = config.WORK_DIR / hashlib.sha256(repo_url.encode()).hexdigest()[:12]
     repo_dir, venv_dir, stamp = work / "repo", work / "venv", work / "requirements.sha"
     work.mkdir(parents=True, exist_ok=True)
+    (work / LAST_USED).write_text(repo_url, encoding="utf-8")   # mtime = last audit, read by cleanup_workspaces
 
     if not (config.OFFLINE and repo_dir.exists()):
         if config.OFFLINE:
             raise SbomError("OFFLINE=true but this repository was never cloned")
         progress("Cloning repository")
         _rmtree(repo_dir)
-        r = _run(["git", "clone", "--depth", "1", "--", repo_url, str(repo_dir)], timeout=180)
+        # autocrlf off: the working tree must match the repository byte for byte, or a patch
+        # would rewrite every line ending in the files it touches.
+        r = _run(["git", "-c", "core.autocrlf=false", "clone", "--depth", "1", "--", repo_url, str(repo_dir)],
+                 timeout=180, token=token)
         if r.returncode != 0:
-            raise SbomError(f"git clone failed: {r.stderr.strip()[-300:]}")
+            hint = "" if token else " (private repositories need GitHub sign-in with the repo scope)"
+            raise SbomError(f"git clone failed{hint}: {r.stderr.strip()[-300:]}")
 
     manifest = repo_dir / MANIFEST
     if not manifest.exists():
         raise SbomError(f"{MANIFEST} not found at the repository root")
 
-    digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    # A venv built with credentials may hold private packages: never reuse it for an anonymous run.
+    digest = hashlib.sha256(manifest.read_bytes() + (b"|auth" if token else b"")).hexdigest()
     fresh = venv_python(venv_dir).exists() and stamp.exists() and stamp.read_text() == digest
     if fresh:
         return {"repo_dir": str(repo_dir), "venv_dir": str(venv_dir), "installed": True}
@@ -105,13 +178,13 @@ def prepare_workspace(repo_url: str, progress=lambda msg: None) -> dict:
     if r.returncode != 0:
         return {"repo_dir": str(repo_dir), "venv_dir": str(venv_dir), "installed": False}
     pip = [str(venv_python(venv_dir)), "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
-    r = _run([*pip, "-r", MANIFEST], timeout=config.INSTALL_TIMEOUT, cwd=str(repo_dir))
+    r = _run([*pip, "-r", MANIFEST], timeout=config.INSTALL_TIMEOUT, cwd=str(repo_dir), token=token)
     if r.returncode != 0:
         # One unbuildable pin (e.g. an old sdist with no wheel for this Python) must not hide
         # the rest of the tree: install what we can, the SBOM takes the others from the manifest.
         progress("Full install failed; installing packages one by one")
-        for req in parse_manifest(manifest.read_text(encoding="utf-8", errors="replace")):
-            _run([*pip, str(req)], timeout=config.INSTALL_TIMEOUT, cwd=str(repo_dir))
+        for line in requirement_lines(manifest.read_text(encoding="utf-8", errors="replace")):
+            _run([*pip, line], timeout=config.INSTALL_TIMEOUT, cwd=str(repo_dir), token=token)
     stamp.write_text(digest)
     return {"repo_dir": str(repo_dir), "venv_dir": str(venv_dir), "installed": True}
 
@@ -146,18 +219,31 @@ def _syft(venv_dir: str) -> list[tuple[str, str]]:
             if c.get("purl", "").startswith("pkg:pypi/") and c.get("version")]
 
 
+@traceable(name="generate_sbom", run_type="tool")
 def generate_components(repo_dir: str, venv_dir: str, installed: bool) -> tuple[list[dict], str]:
     """Return (schemas.Component dicts, source) where source is syft | pipdeptree | manifest."""
-    manifest_reqs = parse_manifest((Path(repo_dir) / MANIFEST).read_text(encoding="utf-8", errors="replace"))
-    direct = {normalize(r.name) for r in manifest_reqs}
+    manifest_text = (Path(repo_dir) / MANIFEST).read_text(encoding="utf-8", errors="replace")
+    manifest_reqs = parse_manifest(manifest_text)
+    external = {r["name"]: r for r in repository_requirements(manifest_text)}
+    direct = {normalize(r.name) for r in manifest_reqs} | set(external)
+
+    def tag(comps: list[dict]) -> list[dict]:
+        """Mark packages that come from a repository or URL, and list the ones that never installed."""
+        for c in comps:
+            ext = external.get(c["name"])
+            c.update(source=ext["source"] if ext else "pypi", source_url=ext["url"] if ext else None)
+        have = {c["name"] for c in comps}
+        comps += [{"name": n, "version": "unknown", "direct": True, "parents": [],
+                   "source": e["source"], "source_url": e["url"]} for n, e in external.items() if n not in have]
+        return sorted(comps, key=lambda c: c["name"])
     # Exactly pinned direct dependencies are known even when nothing could be installed.
     pinned = [{"name": normalize(r.name), "version": next(iter(r.specifier)).version,
                "direct": True, "parents": []}
               for r in manifest_reqs
-              if len(r.specifier) == 1 and next(iter(r.specifier)).operator == "=="]
+              if not r.url and len(r.specifier) == 1 and next(iter(r.specifier)).operator == "=="]
 
     if not installed:
-        return pinned, "manifest"
+        return tag(pinned), "manifest"
 
     tree: list[dict] = []
     try:
@@ -189,12 +275,12 @@ def generate_components(repo_dir: str, venv_dir: str, installed: bool) -> tuple[
     missing = [p for p in pinned if p["name"] not in found]   # pins that failed to install
     if missing:
         comps, source = comps + missing, f"{source}+manifest"
-    return sorted(comps, key=lambda c: c["name"]), source
+    return tag(comps), source
 
 
-def components_for(repo_url: str, progress=lambda msg: None) -> dict:
+def components_for(repo_url: str, progress=lambda msg: None, token: str = "") -> dict:
     """Full SBOM step. Offline runs fall back to the cached component list for this repo."""
-    ws = prepare_workspace(repo_url, progress)
+    ws = prepare_workspace(repo_url, progress, token)
     progress("Generating SBOM")
     try:
         comps, source = generate_components(ws["repo_dir"], ws["venv_dir"], ws["installed"])

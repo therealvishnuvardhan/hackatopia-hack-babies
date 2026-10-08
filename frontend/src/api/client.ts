@@ -1,5 +1,5 @@
-import type { AgentEvent, AuditSnapshot, AuthState, Health, RepoOption } from "../types";
-import { mockEvents, mockPrEvents, mockRepos, mockSnapshot, mockUser } from "../mocks/mockAudit";
+import type { AgentEvent, AuditSnapshot, AuditSummary, AuthState, Health, LogLine, RepoOption } from "../types";
+import { mockEvents, mockHistory, mockPrEvents, mockRepos, mockSnapshot, mockUser } from "../mocks/mockAudit";
 
 export const API = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 export const USE_MOCKS = import.meta.env.VITE_USE_MOCKS === "true";
@@ -54,8 +54,24 @@ export async function sendDecision(runId: string, approved: boolean): Promise<vo
   await request(`/audit/${runId}/decision`, json({ approved }));
 }
 
+/** All audits, newest first; pass a repository URL to get only that repository's audits. */
+export async function listAudits(repoUrl?: string): Promise<AuditSummary[]> {
+  if (USE_MOCKS) return mockHistory(mockCurrent()).filter((a) => !repoUrl || a.repo_url === repoUrl);
+  return request(repoUrl ? `/audits?repo_url=${encodeURIComponent(repoUrl)}` : "/audits");
+}
+
+export async function getLogs(runId: string): Promise<LogLine[]> {
+  if (USE_MOCKS) {
+    return mockEvents.filter((e) => !e.worker_id && e.status !== "running").map((e, i) => ({
+      ts: Date.now() / 1000 - 60 + i * 3, level: e.status === "retry" ? "WARNING" : "INFO", logger: "app.agents",
+      run_id: runId, agent: e.agent, message: `${e.agent} ${e.status}: ${e.detail}`,
+    }));
+  }
+  return request(`/audit/${runId}/logs`);
+}
+
 export async function getHealth(): Promise<Health> {
-  if (USE_MOCKS) return { ok: true, offline: true, stubs: ["mock"] };
+  if (USE_MOCKS) return { ok: true, offline: true, stubs: ["mock"], storage: "sqlite", langsmith: false };
   return request("/health");
 }
 

@@ -1,6 +1,19 @@
-import pytest
+import os
+import tempfile
+from pathlib import Path
 
-from app import config
+# Tests always use a throwaway SQLite file and never trace, whatever backend/.env says.
+# (Set before the app is imported: load_dotenv does not override existing variables.)
+_tmp = Path(tempfile.mkdtemp(prefix="auditor-tests-"))
+os.environ["DATABASE_URL"] = ""
+os.environ["SQLITE_PATH"] = str(_tmp / "test.db")
+os.environ["LANGSMITH_API_KEY"] = ""
+os.environ["LANGCHAIN_API_KEY"] = ""
+os.environ["LANGSMITH_TRACING"] = "false"
+
+import pytest  # noqa: E402
+
+from app import config  # noqa: E402
 
 
 @pytest.fixture
@@ -10,9 +23,12 @@ def stubs(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def isolated_cache(tmp_path, monkeypatch):
-    monkeypatch.setattr("app.tools.cache.CACHE_DIR", tmp_path / "cache")
-    monkeypatch.setattr("app.tools.cache.OFFLINE", False)
+def isolated(tmp_path, monkeypatch):
+    from app import db
+
+    db.get().execute("DELETE FROM cache")      # no test sees another test's cached responses
     monkeypatch.setattr(config, "OFFLINE", False)
+    monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
+    monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "FORCE_BAD_VERSION", "")
     monkeypatch.setattr("app.tools.llm.get_llm", lambda: None)  # tests never call a real model

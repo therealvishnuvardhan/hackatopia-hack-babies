@@ -1,4 +1,4 @@
-import { ExternalLink, GitPullRequest, LoaderCircle, Plus } from "lucide-react";
+import { ExternalLink, GitPullRequest, LoaderCircle, Plus, Waypoints } from "lucide-react";
 import type { AuditSnapshot, RunStatus } from "../types";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -32,6 +32,12 @@ export default function RunBanner({ runId, status, snapshot, onNew }: Props) {
         )}
         <span className="font-mono text-xs text-muted-foreground">run {runId}</span>
         <div className="ml-auto flex items-center gap-2">
+          {snapshot?.trace_url && (
+            <a href={snapshot.trace_url} target="_blank" rel="noreferrer" className={buttonVariants({ variant: "outline", size: "sm" })}
+               title="Every agent, tool step and LLM call of this audit, in LangSmith">
+              <Waypoints /> LangSmith trace
+            </a>
+          )}
           {snapshot?.pr_url && (
             <a href={snapshot.pr_url} target="_blank" rel="noreferrer" className={buttonVariants({ size: "sm" })}>
               <GitPullRequest /> View pull request

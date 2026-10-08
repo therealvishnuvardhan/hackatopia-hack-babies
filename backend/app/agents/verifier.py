@@ -12,6 +12,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from langsmith import traceable
+
 from app import config
 from app.state import AuditState
 from app.tools import cache, osv
@@ -19,6 +21,7 @@ from app.tools.syft import MANIFEST, venv_python
 from app.tools.versions import highest, is_major_bump, newer_than
 
 
+@traceable(name="recheck_osv_at_new_versions", run_type="tool")
 def check_vulnerabilities(changes: list[dict]) -> tuple[list[dict], list[str]]:
     """Returns (bad_versions, notes)."""
     bad, notes = [], []
@@ -66,6 +69,7 @@ def _pip_python(venv_dir: str | None) -> str | None:
     return None
 
 
+@traceable(name="pip_dry_run", run_type="tool")
 def dry_run(manifest_text: str, venv_dir: str | None) -> dict:
     """{"ok": bool | None, "output": str}. ok=None means the check could not be run."""
     def run() -> dict:
@@ -148,7 +152,7 @@ def verifier_node(state: AuditState) -> dict:
 
 def route_after_verifier(state: AuditState) -> str:
     if state["verification"]["ok"]:
-        return "human_gate"
+        return "code_fix"
     if state["verifier_attempts"] > config.MAX_VERIFIER_RETRIES:
         return "give_up"
     return "remediation"

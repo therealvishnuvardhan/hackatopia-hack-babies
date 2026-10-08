@@ -117,3 +117,26 @@ All browser requests use `credentials: "include"`; the session is an HttpOnly co
 - `POST /audit/{id}/decision` with `approved: true` returns 401 when nobody is signed in and the server has no `GITHUB_TOKEN`. The run stays at the gate.
 - The PR is opened as whoever approves. Without push access to the repository it is opened from that user's fork.
 - Setup: create an OAuth App at https://github.com/settings/developers (homepage `http://localhost:5173`, callback `http://localhost:8000/auth/github/callback`) and put the client id and secret in `backend/.env`. Open the app on `localhost`, not `127.0.0.1`, or the cookie is not sent.
+
+## Dashboard, history and code fixes
+
+- `GET /audits` returns `AuditSummary[]`, newest first: `{ run_id, repo_url, status, created_at, user, components, findings, l2, l1, l0, changes, code_fixes, pr_url }`. Optional `?repo_url=` filter. Audits are saved under `backend/data/audits/`, so the list survives restarts.
+- `GET /audit/{id}` and `/stream` also serve audits from before a restart (read-only). One that was still waiting for approval is reported as `failed` with an explanatory `error`; `POST /decision` on it returns 404.
+- `GET /auth/repos` rows also carry `description`, `private`, `pushed_at`, `stars`, `default_branch`.
+- `AuditSnapshot` adds `created_at`, `user` and `code_fixes: CodeFix[]`:
+  `CodeFix { file, diff, changes: [{ function, line, issues: [{ kind: "vulnerable" | "deprecated", api, line, detail }], explanation, source: "llm" | "rule" }] }`.
+- New agent name `code_fix` (runs after the verifier, before the human gate). The PR commits the rewritten files along with `requirements.txt`.
+- `Reachability.path: string[]` is set for indirect L2: the call chain from the application's call down to the vulnerable function. `Evidence.call` is the resolved name of the call on that line.
+- `Component.source` is `"pypi" | "vcs" | "url"` with `source_url`. Packages installed from another repository or a URL are listed in the SBOM but not checked against OSV.
+- Frontend routes: `/` (landing), `/dashboard`, `/history`, `/audit/:runId`.
+
+## Storage, checkpoints, logs and tracing
+
+- Everything is stored in one database: `DATABASE_URL` (Neon / PostgreSQL) when set, otherwise a local SQLite file at `backend/data/app.db`. Tables: `audits`, `logs`, `sessions`, `cache`, `memory`, plus LangGraph's checkpoint tables.
+- Graph state is checkpointed after every step. An audit that is `awaiting_approval` can still be decided after a backend restart: `POST /audit/{id}/decision` restores it from its checkpoint. One that was `running` when the backend stopped is reported as `failed`.
+- `GET /audit/{id}/logs` returns `LogLine[]` (`{ ts, level, logger, run_id, agent, message }`), oldest first. `GET /logs?limit=` returns recent lines across audits. The same lines go to the console and `backend/logs/app.log`.
+- `AuditSnapshot.since_last` (`{ previous_run_id, previous_at, new, resolved, unchanged }`) compares with the previous audit of the same repository; null on a first audit.
+- `AuditSnapshot.trace_url` is the LangSmith trace when `LANGSMITH_API_KEY` is set. Each audit is one trace containing every agent, tool step and LLM call.
+- `GET /health` adds `storage` (`"postgres" | "sqlite"`), `langsmith` and `workspace_ttl_days`.
+- Cloned repositories and their virtualenvs are deleted `WORKSPACE_TTL_DAYS` (default 30) after their last audit; checked at startup and every six hours.
+- The audit page keeps its tab in the URL: `/audit/:runId?tab=findings|fix|sbom|activity`.

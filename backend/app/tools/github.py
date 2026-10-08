@@ -7,6 +7,7 @@ import base64
 import time
 
 import httpx
+from langsmith import traceable
 
 from app import config
 from app.tools.syft import MANIFEST, parse_repo_url
@@ -54,8 +55,11 @@ def _fork(gh: httpx.Client, base: str) -> dict:
     return fork
 
 
-def create_branch_commit_pr(repo_url: str, manifest_text: str, title: str, body: str, token: str) -> str:
-    """Branch off the default branch, commit the patched manifest, open a PR. Returns the PR URL.
+@traceable(name="github_open_pull_request", run_type="tool", process_inputs=lambda i: {k: v for k, v in i.items() if k != "token"})
+def create_branch_commit_pr(repo_url: str, files: dict[str, str], title: str, body: str, token: str) -> str:
+    """Branch off the default branch, commit the changed files, open a PR. Returns the PR URL.
+
+    `files` maps repo-relative paths to their full new content (the manifest and any rewritten source).
 
     Without push access to the repository the branch is created on the user's fork instead.
     """
@@ -74,13 +78,14 @@ def create_branch_commit_pr(repo_url: str, manifest_text: str, title: str, body:
 
         sha = _check(gh.get(f"{work}/git/ref/heads/{work_default}"), "read default branch")["object"]["sha"]
         _check(gh.post(f"{work}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": sha}), "create branch")
-        current = _check(gh.get(f"{work}/contents/{MANIFEST}", params={"ref": branch}), "read manifest")
-        _check(gh.put(f"{work}/contents/{MANIFEST}", json={
-            "message": title,
-            "content": base64.b64encode(manifest_text.encode()).decode(),
-            "sha": current["sha"],
-            "branch": branch,
-        }), "commit manifest")
+        for path, content in files.items():
+            current = _check(gh.get(f"{work}/contents/{path}", params={"ref": branch}), f"read {path}")
+            _check(gh.put(f"{work}/contents/{path}", json={
+                "message": title if path == MANIFEST else f"{title} ({path})",
+                "content": base64.b64encode(content.encode("utf-8")).decode(),
+                "sha": current["sha"],
+                "branch": branch,
+            }), f"commit {path}")
         pr = _check(gh.post(f"{base}/pulls", json={
             "title": title, "body": body, "head": head, "base": default,
         }), "open pull request")

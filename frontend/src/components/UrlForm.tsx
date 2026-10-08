@@ -10,6 +10,7 @@ interface Props {
   busy?: boolean;
   repos: RepoOption[];      // the signed-in user's repositories, offered as suggestions
   initial?: string;
+  label?: string;
 }
 
 const REPO_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+?(\.git)?\/?$/;
@@ -20,7 +21,7 @@ function normalise(value: string): string {
   return /^[\w.-]+\/[\w.-]+$/.test(v) ? `https://github.com/${v}` : v;
 }
 
-export default function UrlForm({ onSubmit, busy, repos, initial }: Props) {
+export default function UrlForm({ onSubmit, busy, repos, initial, label = "GitHub repository" }: Props) {
   const [url, setUrl] = useState(initial ?? "");
   const [touched, setTouched] = useState(false);
 
@@ -37,7 +38,7 @@ export default function UrlForm({ onSubmit, busy, repos, initial }: Props) {
           className="flex flex-col gap-2"
           onSubmit={(e) => { e.preventDefault(); setTouched(true); if (valid && !busy) onSubmit(value); }}
         >
-          <label htmlFor="repo-url" className="text-sm font-medium">GitHub repository</label>
+          <label htmlFor="repo-url" className="text-sm font-medium">{label}</label>
           <div className="flex flex-col gap-2 sm:flex-row">
             <Input
               id="repo-url"
@@ -56,7 +57,7 @@ export default function UrlForm({ onSubmit, busy, repos, initial }: Props) {
             </datalist>
             <Button type="submit" size="lg" disabled={busy || !url.trim()}>
               {busy ? <LoaderCircle className="animate-spin" /> : <Play />}
-              {busy ? "Auditing" : "Run audit"}
+              {busy ? "Starting" : "Run audit"}
             </Button>
           </div>
           {invalid && (

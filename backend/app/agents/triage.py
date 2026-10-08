@@ -1,7 +1,7 @@
 """Agent 4: Risk Triage (LLM only for explanations). FR-16..FR-18."""
 import re
 
-from app import config
+from app import config, db
 from app.state import AuditState
 from app.tools import llm
 
@@ -70,7 +70,20 @@ def triage_node(state: AuditState) -> dict:
     for s in top:
         text = written.get(s["finding"]["id"], "")
         s["explanation"] = text if _grounded(text, s) else template_explanation(s)   # NFR-3 fallback
-    return {"scored": scored}
+    return {"scored": scored, "since_last": since_last(state.get("repo_url", ""), scored)}
+
+
+def since_last(repo_url: str, scored: list[dict]) -> dict | None:
+    """Per-repository memory: which findings are new or gone since the last audit of this repo."""
+    try:
+        previous = db.kv_get("memory", "last_audit", repo_url)
+    except Exception:  # noqa: BLE001 - memory is a convenience, never a reason to fail an audit
+        return None
+    if not previous:
+        return None
+    now, before = {s["finding"]["id"] for s in scored}, set(previous["finding_ids"])
+    return {"previous_run_id": previous["run_id"], "previous_at": previous.get("at", 0.0),
+            "new": sorted(now - before), "resolved": sorted(before - now), "unchanged": len(now & before)}
 
 
 def describe(_state: dict, update: dict) -> tuple[str, str]:
@@ -79,5 +92,7 @@ def describe(_state: dict, update: dict) -> tuple[str, str]:
         return "done", "no vulnerabilities to rank"
     levels = [s["reach"]["level"] for s in scored]
     top = scored[0]["finding"]
+    since = update.get("since_last")
+    delta = f"; {len(since['new'])} new, {len(since['resolved'])} resolved since last audit" if since else ""
     return "done", (f"L2: {levels.count('L2')}, L1: {levels.count('L1')}, L0: {levels.count('L0')}; "
-                    f"top risk {top['package']} {top['cve'] or top['id']}")
+                    f"top risk {top['package']} {top['cve'] or top['id']}{delta}")

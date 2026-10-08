@@ -1,5 +1,6 @@
 """OSV.dev client (FR-5, FR-6). Every response goes through the disk cache."""
 import httpx
+from langsmith import traceable
 
 from app.config import HTTP_TIMEOUT
 from app.tools import cache
@@ -17,6 +18,7 @@ def _query_chunk(pairs: list[tuple[str, str]]) -> list[list[str]]:
     return [[v["id"] for v in res.get("vulns", [])] for res in r.json()["results"]]
 
 
+@traceable(name="osv_query_batch", run_type="tool")
 def query_batch(components: list[dict]) -> dict[tuple[str, str], list[str]]:
     """{(name, version): [vuln ids]} for all components, one request per 500 (FR-5)."""
     pairs = sorted({(c["name"], c["version"]) for c in components})

@@ -22,6 +22,7 @@ function takeAuthError(): string | null {
 export function useAuth() {
   const [auth, setAuth] = useState<AuthState | null>(null);   // null = still loading / backend down
   const [repos, setRepos] = useState<RepoOption[]>([]);
+  const [reposLoading, setReposLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(takeAuthError);
 
   const load = useCallback(async () => {
@@ -31,6 +32,8 @@ export function useAuth() {
       setRepos(me.authenticated ? await listRepos().catch(() => []) : []);
     } catch {
       setAuth(null);
+    } finally {
+      setReposLoading(false);
     }
   }, []);
 
@@ -41,5 +44,5 @@ export function useAuth() {
     await load();
   }, [load]);
 
-  return { auth, repos, authError, clearAuthError: () => setAuthError(null), signOut };
+  return { auth, repos, reposLoading, authError, clearAuthError: () => setAuthError(null), signOut };
 }
