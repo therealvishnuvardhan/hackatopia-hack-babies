@@ -6,10 +6,12 @@ Base URL: `http://localhost:8000`. CORS allows `http://localhost:5173`.
 
 | Method | Path | Body | Response |
 |---|---|---|---|
-| POST | `/audit` | `{ "repo_url": "https://github.com/org/repo" }` | `{ "run_id": "abc123" }` |
-| GET | `/audit/{id}/stream` | none | SSE of `AgentEvent` (event name `agent`) plus final `done` event |
-| GET | `/audit/{id}` | none | `AuditSnapshot` |
-| POST | `/audit/{id}/decision` | `{ "approved": true }` | `{ "status": "resumed" }` |
+| POST | `/audit` | `{ "repo_url": "https://github.com/org/repo" }` | `{ "run_id": "abc123" }`; 422 if the URL is not a GitHub repo URL |
+| GET | `/audit/{id}/stream` | none | SSE of `AgentEvent` (event name `agent`), closed by a `done` event |
+| GET | `/audit/{id}` | none | `AuditSnapshot`; 404 for an unknown id |
+| POST | `/audit/{id}/decision` | `{ "approved": true }` | `{ "status": "resumed" }`; 409 if the run is not `awaiting_approval` |
+| GET | `/audits` | none | `[{ run_id, repo_url, status }]` |
+| GET | `/health` | none | `{ ok, offline, stubs }` |
 
 ## Types (TypeScript form; Python mirror in `backend/app/schemas.py`)
 
@@ -86,11 +88,32 @@ interface AuditSnapshot {
   remediation: Remediation | null;
   verification: Verification | null;
   pr_url: string | null;
+  error: string | null;        // set when status is "failed"
   events: AgentEvent[];
 }
 ```
 
 ## Notes
-- SSE: `event: agent` with `data: <AgentEvent JSON>`; stream ends with `event: done` and `data: {"status": "..."}`.
-- When the graph pauses at the human gate, a `human_gate` event with status `waiting` is sent and `AuditSnapshot.status` is `awaiting_approval`.
-- A verifier failure emits `verifier` status `retry`, then `remediation` status `running` again.
+- SSE: `event: agent` with `data: <AgentEvent JSON>`. Every agent emits `running` when it starts and `done` / `retry` / `failed` when it ends; `running` may repeat with a progress message in `detail`.
+- The stream always replays past events first, then closes with `event: done`, `data: {"status": "..."}`. It closes when the run pauses at the human gate **and** when it finishes, so after `POST /decision` open the stream again, then refresh `GET /audit/{id}`.
+- Reachability workers share `agent: "reachability"` and are told apart by `worker_id` (the finding id).
+- At the human gate a `human_gate` event with status `waiting` is sent and `AuditSnapshot.status` is `awaiting_approval`.
+- A verifier failure emits `verifier` status `retry`, then `remediation` `running` again. `Verification.notes` lines start with `FAIL:`, `warning:` or `note:`.
+- Runs that end without a PR: `completed` with empty `remediation.changes` (nothing safe to patch, see `manual_review` / `not_patched`), `rejected`, or `failed` with `error`.
+- Runs live in memory; restarting the backend forgets them.
+
+## GitHub sign-in (OAuth)
+
+All browser requests use `credentials: "include"`; the session is an HttpOnly cookie and the GitHub token never reaches the browser.
+
+| Method | Path | Response |
+|---|---|---|
+| GET | `/auth/github/login?next=/path` | 302 to GitHub (full-page navigation); 503 if no OAuth app is configured |
+| GET | `/auth/github/callback` | GitHub returns here; 302 back to `FRONTEND_URL + next`, with `?auth_error=<code>` on failure |
+| GET | `/auth/me` | `{ oauth_configured, authenticated, user: { login, name, avatar_url, html_url } \| null, server_token }` |
+| POST | `/auth/logout` | `{ ok: true }` |
+| GET | `/auth/repos` | `[{ full_name, html_url, language, can_push }]`; 401 if not signed in |
+
+- `POST /audit/{id}/decision` with `approved: true` returns 401 when nobody is signed in and the server has no `GITHUB_TOKEN`. The run stays at the gate.
+- The PR is opened as whoever approves. Without push access to the repository it is opened from that user's fork.
+- Setup: create an OAuth App at https://github.com/settings/developers (homepage `http://localhost:5173`, callback `http://localhost:8000/auth/github/callback`) and put the client id and secret in `backend/.env`. Open the app on `localhost`, not `127.0.0.1`, or the cookie is not sent.

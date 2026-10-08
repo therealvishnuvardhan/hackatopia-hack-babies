@@ -105,6 +105,7 @@ class AuditSnapshot(BaseModel):
     remediation: Optional[Remediation] = None
     verification: Optional[Verification] = None
     pr_url: Optional[str] = None
+    error: Optional[str] = None
     events: list[AgentEvent] = Field(default_factory=list)
 
 

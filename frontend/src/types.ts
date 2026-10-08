@@ -44,5 +44,19 @@ export interface AgentEvent {
 export interface AuditSnapshot {
   run_id: string; repo_url: string; status: RunStatus; components: Component[]; findings: Finding[];
   scored: ScoredFinding[]; remediation: Remediation | null; verification: Verification | null;
-  pr_url: string | null; events: AgentEvent[];
+  pr_url: string | null; error: string | null; events: AgentEvent[];
 }
+
+// --- GitHub OAuth (backend/app/auth.py) ---
+export interface GitHubUser { login: string; name: string | null; avatar_url: string | null; html_url: string | null; }
+
+export interface AuthState {
+  oauth_configured: boolean;
+  authenticated: boolean;
+  user: GitHubUser | null;
+  server_token: boolean;   // a PR can be opened without signing in
+}
+
+export interface RepoOption { full_name: string; html_url: string; language: string | null; can_push: boolean; }
+
+export interface Health { ok: boolean; offline: boolean; stubs: string[]; }

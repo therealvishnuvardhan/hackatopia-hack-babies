@@ -6,16 +6,20 @@ from typing import Annotated, Optional, TypedDict
 
 class AuditState(TypedDict, total=False):
     repo_url: str
-    repo_dir: str                      # temp clone path, set by sbom agent
-    venv_dir: str                      # temp venv path, set by sbom agent
+    repo_dir: Optional[str]            # clone path, set by sbom agent
+    venv_dir: Optional[str]            # isolated venv path, set by sbom agent
+    sbom_source: str                   # syft | pipdeptree | manifest | cache
     components: list[dict]             # schemas.Component
     findings: list[dict]               # schemas.Finding
     # parallel reachability workers append here; reducer merges (PRD section 5)
     reach_results: Annotated[list[dict], operator.add]   # schemas.Reachability
     scored: list[dict]                 # schemas.ScoredFinding
     remediation: Optional[dict]        # schemas.Remediation
+    patched_manifest: Optional[str]    # full text of the patched requirements.txt
     verification: Optional[dict]       # schemas.Verification
     verifier_attempts: int
+    # versions the verifier rejected: {"package", "version", "reason", "suggest"}
+    bad_versions: list[dict]
     approved: Optional[bool]
     pr_url: Optional[str]
     status: str                        # schemas.RunStatus

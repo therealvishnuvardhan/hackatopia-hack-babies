@@ -1,45 +1,111 @@
-import type { AgentEvent, AuditSnapshot } from "../types";
-import { mockEvents, mockSnapshot } from "../mocks/mockAudit";
+import type { AgentEvent, AuditSnapshot, AuthState, Health, RepoOption } from "../types";
+import { mockEvents, mockPrEvents, mockRepos, mockSnapshot, mockUser } from "../mocks/mockAudit";
 
 export const API = import.meta.env.VITE_API_URL ?? "http://localhost:8000";
 export const USE_MOCKS = import.meta.env.VITE_USE_MOCKS === "true";
 
-export async function startAudit(repoUrl: string): Promise<string> {
-  if (USE_MOCKS) return mockSnapshot.run_id;
-  const r = await fetch(`${API}/audit`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo_url: repoUrl }),
-  });
-  if (!r.ok) throw new Error(`startAudit failed: ${r.status}`);
-  return (await r.json()).run_id;
+export class ApiError extends Error {
+  constructor(public status: number, message: string) { super(message); }
 }
 
-export async function getSnapshot(runId: string): Promise<AuditSnapshot> {
-  if (USE_MOCKS) return mockSnapshot;
-  const r = await fetch(`${API}/audit/${runId}`);
-  if (!r.ok) throw new Error(`getSnapshot failed: ${r.status}`);
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let r: Response;
+  try {
+    // credentials: the HttpOnly session cookie from GitHub sign-in must travel cross-origin
+    r = await fetch(`${API}${path}`, { credentials: "include", ...init });
+  } catch {
+    throw new ApiError(0, `Cannot reach the backend at ${API}`);
+  }
+  if (!r.ok) {
+    const body = await r.json().catch(() => null);
+    throw new ApiError(r.status, typeof body?.detail === "string" ? body.detail : `Request failed (${r.status})`);
+  }
   return r.json();
 }
 
-export async function sendDecision(runId: string, approved: boolean): Promise<void> {
-  if (USE_MOCKS) return;
-  const r = await fetch(`${API}/audit/${runId}/decision`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ approved }),
-  });
-  if (!r.ok) throw new Error(`decision failed: ${r.status}`);
+const json = (body: unknown): RequestInit => ({
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+
+// --- mock mode state (VITE_USE_MOCKS=true): the UI runs with no backend ---
+let mockDecision: boolean | null = null;
+let mockSignedIn = true;
+
+function mockCurrent(): AuditSnapshot {
+  if (mockDecision === null) return mockSnapshot;
+  return mockDecision
+    ? { ...mockSnapshot, status: "completed", pr_url: "https://github.com/example/demo-repo/pull/1" }
+    : { ...mockSnapshot, status: "rejected" };
 }
 
-/** Opens the SSE stream. Returns a close function. In mock mode replays mockEvents. */
+// --- audits ---
+export async function startAudit(repoUrl: string): Promise<string> {
+  if (USE_MOCKS) { mockDecision = null; return mockSnapshot.run_id; }
+  return (await request<{ run_id: string }>("/audit", json({ repo_url: repoUrl }))).run_id;
+}
+
+export async function getSnapshot(runId: string): Promise<AuditSnapshot> {
+  if (USE_MOCKS) return mockCurrent();
+  return request(`/audit/${runId}`);
+}
+
+export async function sendDecision(runId: string, approved: boolean): Promise<void> {
+  if (USE_MOCKS) { mockDecision = approved; return; }
+  await request(`/audit/${runId}/decision`, json({ approved }));
+}
+
+export async function getHealth(): Promise<Health> {
+  if (USE_MOCKS) return { ok: true, offline: true, stubs: ["mock"] };
+  return request("/health");
+}
+
+/** Opens the SSE stream (it replays past events first). Returns a close function. */
 export function openStream(
-  runId: string, onEvent: (e: AgentEvent) => void, onDone: (status: string) => void,
+  runId: string, onEvent: (e: AgentEvent) => void, onDone: () => void,
 ): () => void {
   if (USE_MOCKS) {
-    const timers = mockEvents.map((e, i) => setTimeout(() => onEvent(e), i * 600));
-    timers.push(setTimeout(() => onDone("awaiting_approval"), mockEvents.length * 600));
+    const script = mockDecision === null ? mockEvents
+      : [...mockEvents, ...mockPrEvents(mockDecision)];
+    const instant = mockDecision === null ? 0 : mockEvents.length;   // replayed part arrives at once
+    const timers = script.map((e, i) =>
+      setTimeout(() => onEvent({ ...e, ts: Date.now() / 1000 }), Math.max(0, i - instant + 1) * 450));
+    timers.push(setTimeout(onDone, (script.length - instant + 1) * 450));
     return () => timers.forEach(clearTimeout);
   }
   const es = new EventSource(`${API}/audit/${runId}/stream`);
+  let finished = false;
+  const finish = () => { if (!finished) { finished = true; es.close(); onDone(); } };
   es.addEventListener("agent", (m) => onEvent(JSON.parse((m as MessageEvent).data)));
-  es.addEventListener("done", (m) => { onDone(JSON.parse((m as MessageEvent).data).status); es.close(); });
-  es.onerror = () => es.close();
-  return () => es.close();
+  es.addEventListener("done", finish);
+  es.onerror = finish;   // backend gone or run unknown: stop and let the snapshot fetch report it
+  return () => { finished = true; es.close(); };
+}
+
+// --- GitHub OAuth ---
+export async function getMe(): Promise<AuthState> {
+  if (USE_MOCKS) {
+    return { oauth_configured: true, authenticated: mockSignedIn, user: mockSignedIn ? mockUser : null, server_token: true };
+  }
+  return request("/auth/me");
+}
+
+/** Full-page navigation target. `next` brings the user back to the same run after GitHub. */
+export function loginUrl(): string {
+  const next = window.location.pathname + window.location.search;
+  return `${API}/auth/github/login?next=${encodeURIComponent(next)}`;
+}
+
+export function signIn(): void {
+  if (USE_MOCKS) { mockSignedIn = true; window.location.reload(); return; }
+  window.location.assign(loginUrl());
+}
+
+export async function signOut(): Promise<void> {
+  if (USE_MOCKS) { mockSignedIn = false; return; }
+  await request("/auth/logout", { method: "POST" });
+}
+
+export async function listRepos(): Promise<RepoOption[]> {
+  if (USE_MOCKS) return mockRepos;
+  return request("/auth/repos");
 }

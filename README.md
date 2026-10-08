@@ -27,5 +27,14 @@ npm install
 npm run dev
 ```
 
-The backend stubs return realistic fake data, so the whole graph and UI run end to end from minute one.
-The frontend can also run fully offline with `VITE_USE_MOCKS=true`.
+The frontend can run fully offline with `VITE_USE_MOCKS=true`.
+
+## Backend notes
+
+- Needs `git` on PATH and Python 3.11+. Syft is optional (`pipdeptree` is the fallback).
+- `.env` switches: `USE_STUBS=true` (canned data, no network), `OFFLINE=true` (cache only),
+  `FORCE_BAD_VERSION=pyyaml==5.3.1` (makes the verifier loop fire for the demo).
+- Without an LLM key everything still runs: explanations, PR text and function lookup fall back to
+  deterministic templates and the curated map in `app/data/curated_vuln_functions.json`.
+- Opening a real PR needs `GITHUB_TOKEN` with write access to the audited repo.
+- Tests: `pytest` in `backend/` (no network needed).
