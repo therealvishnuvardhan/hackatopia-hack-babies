@@ -1,0 +1,29 @@
+:root { --bg: #0f1419; --panel: #1a2029; --text: #e6e9ee; --muted: #8a94a3; --accent: #4f8cff; --ok: #3fb950; --warn: #d29922; --bad: #f85149; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font-family: system-ui, sans-serif; }
+.container { max-width: 1000px; margin: 0 auto; padding: 24px 16px; }
+section { background: var(--panel); border-radius: 8px; padding: 16px; margin: 16px 0; }
+.url-form { display: flex; gap: 8px; }
+.url-form input { flex: 1; padding: 10px; border-radius: 6px; border: 1px solid #2b3440; background: var(--bg); color: var(--text); }
+button { padding: 8px 14px; border-radius: 6px; border: 0; background: var(--accent); color: #fff; cursor: pointer; }
+button:disabled { opacity: .5; cursor: default; }
+.toggle button { background: #2b3440; margin-left: 6px; }
+.toggle button.active { background: var(--accent); }
+table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+th, td { text-align: left; padding: 8px; border-bottom: 1px solid #2b3440; }
+.clickable { cursor: pointer; }
+.badge { padding: 2px 6px; border-radius: 4px; background: #2b3440; font-size: 12px; margin-left: 6px; }
+.badge.L2 { background: var(--bad); } .badge.L1 { background: var(--warn); } .badge.L0 { background: #2b3440; }
+.badge.kev { background: var(--bad); }
+.timeline { list-style: none; padding: 0; }
+.step { padding: 6px 0; color: var(--muted); }
+.step.done { color: var(--ok); } .step.running { color: var(--accent); } .step.retry { color: var(--warn); }
+.step.waiting { color: var(--warn); } .step.failed { color: var(--bad); }
+.workers { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.worker { border: 1px solid #2b3440; border-radius: 4px; padding: 2px 6px; font-size: 12px; }
+.evidence { background: var(--bg); padding: 12px; border-radius: 6px; }
+.diff { background: var(--bg); padding: 12px; border-radius: 6px; overflow: auto; }
+.diff .add { color: var(--ok); } .diff .del { color: var(--bad); }
+.actions { display: flex; gap: 8px; }
+.approve { background: var(--ok); } .reject { background: var(--bad); }
+.error { color: var(--bad); }
