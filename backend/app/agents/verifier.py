@@ -17,7 +17,7 @@ from langsmith import traceable
 from app import config
 from app.state import AuditState
 from app.tools import cache, osv
-from app.tools.syft import MANIFEST, venv_python
+from app.tools.syft import MANIFEST, flat_manifest, venv_python
 from app.tools.versions import highest, is_major_bump, newer_than
 
 
@@ -128,8 +128,9 @@ def check_resolution(original: str, patched: str, changes: list[dict],
 
 
 def _original_manifest(repo_dir: str | None) -> str:
+    """The manifest as pip sees it: the root file with its -r includes inlined."""
     path = Path(repo_dir) / MANIFEST if repo_dir else None
-    return path.read_text(encoding="utf-8", errors="replace") if path and path.exists() else ""
+    return flat_manifest(repo_dir) if path and path.exists() else ""
 
 
 def verifier_node(state: AuditState) -> dict:
@@ -141,7 +142,8 @@ def verifier_node(state: AuditState) -> dict:
     bad, notes = check_vulnerabilities(changes)
     if not bad:  # only resolve a manifest whose versions are already known to be clean
         bad, more = check_resolution(_original_manifest(state.get("repo_dir")),
-                                     state.get("patched_manifest") or "", changes, state.get("venv_dir"))
+                                     state.get("flat_manifest") or state.get("patched_manifest") or "",
+                                     changes, state.get("venv_dir"))
         notes += more
     return {
         "verifier_attempts": attempt,

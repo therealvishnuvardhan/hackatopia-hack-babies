@@ -35,7 +35,8 @@ export default function AuditPage({ auth }: { auth: AuthState | null }) {
   const setTab = (next: Tab) => setParams(next === "overview" ? {} : { tab: next }, { replace: true });
   const { events, snapshot, streaming } = audit;
   const status = snapshot?.status ?? "running";
-  const hasResults = !!snapshot?.components.length;
+  // Anything worth showing: an SBOM, a proposed fix (code rewrites can exist with no SBOM), or a finished run.
+  const hasResults = !!snapshot && (snapshot.components.length > 0 || !!snapshot.remediation || status !== "running");
   const repoAudits = useRepoHistory(snapshot?.repo_url, status);
 
   if (audit.notFound) {

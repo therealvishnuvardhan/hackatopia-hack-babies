@@ -13,8 +13,8 @@ def open_pr_node(state: AuditState) -> dict:
     r = state["remediation"]
     try:
         files = dict(state.get("patched_files") or {})
-        if r["changes"]:
-            files[MANIFEST] = state["patched_manifest"]
+        if r["changes"]:       # every requirements file that changed, wherever the pin lives
+            files.update(state.get("patched_manifests") or {MANIFEST: state["patched_manifest"]})
         # The token is looked up by run id, so it never enters graph state or the checkpointer.
         url = github.create_branch_commit_pr(state["repo_url"], files, r["pr_title"], r["pr_body"],
                                              auth.current_run_token())

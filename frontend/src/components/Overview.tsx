@@ -1,4 +1,4 @@
-import { ArrowRight, GitPullRequest, History as HistoryIcon, ShieldAlert, ShieldCheck } from "lucide-react";
+import { ArrowRight, GitPullRequest, History as HistoryIcon, ShieldAlert, ShieldCheck, TriangleAlert } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { AuditSnapshot } from "../types";
 import { AlertFunnel, PackageRisk, ReachabilityBreakdown } from "./AuditCharts";
@@ -21,6 +21,7 @@ export default function Overview({ snapshot, onOpen }: Props) {
   const rewrites = code_fixes.reduce((n, f) => n + f.changes.length, 0);
   const direct = components.filter((c) => c.direct).length;
   const clean = scored.length === 0;
+  const noSbom = components.length === 0;
 
   const kpis = [
     { label: "Components", value: components.length, sub: `${direct} direct, ${components.length - direct} transitive` },
@@ -35,15 +36,16 @@ export default function Overview({ snapshot, onOpen }: Props) {
         <CardContent className="flex flex-wrap items-center gap-x-8 gap-y-4">
           <div className="flex items-center gap-4">
             <div className={cn("flex size-12 items-center justify-center rounded-xl",
-                               l2 ? "bg-red-500/15 text-red-400" : "bg-emerald-500/15 text-emerald-400")}>
-              {l2 ? <ShieldAlert className="size-6" /> : <ShieldCheck className="size-6" />}
+                               l2 ? "bg-red-500/15 text-red-400" : noSbom ? "bg-amber-500/15 text-amber-400" : "bg-emerald-500/15 text-emerald-400")}>
+              {l2 ? <ShieldAlert className="size-6" /> : noSbom ? <TriangleAlert className="size-6" /> : <ShieldCheck className="size-6" />}
             </div>
             <div>
               <div className="text-4xl font-semibold tabular-nums leading-none">
                 {l2}<span className="text-xl font-normal text-muted-foreground"> of {scored.length}</span>
               </div>
               <div className="mt-1 text-sm text-muted-foreground">
-                {clean ? "No known vulnerabilities in this dependency tree."
+                {noSbom ? "No packages could be identified, so nothing was checked for vulnerabilities."
+                  : clean ? "No known vulnerabilities in this dependency tree."
                   : l2 ? "alerts are in code your application actually reaches"
                   : l1 ? `alerts are reachable; ${l1} are in packages your code imports`
                   : "alerts are reachable. None of the affected packages are imported."}
@@ -61,6 +63,19 @@ export default function Overview({ snapshot, onOpen }: Props) {
           </dl>
         </CardContent>
       </Card>
+
+      {noSbom && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-amber-400" />
+          <div>
+            <div className="font-medium">The dependency list is empty</div>
+            <div className="text-xs text-muted-foreground">
+              The requirements could not be installed and no pinned versions were found in requirements.txt or the files it includes.
+              The vulnerability results below are therefore not a clean bill of health. See the Activity tab for the install log.
+            </div>
+          </div>
+        </div>
+      )}
 
       {status === "awaiting_approval" && (
         <Card className="ring-2 ring-amber-500/50">

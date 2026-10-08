@@ -11,7 +11,7 @@ from app import config, stubs
 from app.agents.triage import ID_PATTERN
 from app.state import AuditState
 from app.tools import llm
-from app.tools.syft import MANIFEST
+from app.tools.syft import MANIFEST, flatten, manifest_files, parse_manifest
 from app.tools.textio import read_source, to_source
 from app.tools.versions import highest, is_major_bump, newer_than, normalize, parse
 
@@ -101,8 +101,29 @@ def plan(scored: list[dict], bad: list[dict], first_attempt: bool) -> dict:
     return {"changes": changes, "manual_review": manual, "not_patched": not_patched}
 
 
+def patch_manifests(files: dict[str, str], changes: list[dict]) -> dict[str, str]:
+    """Apply the changes across requirements.txt and the files it includes. Each pin is rewritten
+    in the file it lives in; packages pinned nowhere (transitive) are appended to the root file.
+    Returns only the files that changed."""
+    def names(text: str) -> set[str]:
+        return {normalize(r.name) for r in parse_manifest(text)}
+
+    pinned_somewhere = set().union(*(names(t) for t in files.values())) if files else set()
+    out = {}
+    for rel, text in files.items():
+        here = names(text)
+        mine = [c for c in changes if normalize(c["package"]) in here]
+        if rel == MANIFEST:
+            mine += [c for c in changes if normalize(c["package"]) not in pinned_somewhere]
+        if mine:
+            new = patch_manifest(text, mine)
+            if new != text:
+                out[rel] = new
+    return out
+
+
 def patch_manifest(text: str, changes: list[dict]) -> str:
-    """Rewrite pins in requirements.txt; transitive packages get an explicit pin appended."""
+    """Rewrite pins in one requirements file; packages not pinned in it get an explicit pin appended."""
     targets = {normalize(c["package"]): c for c in changes}
     done, out = set(), []
     for raw in text.splitlines():
@@ -126,9 +147,9 @@ def patch_manifest(text: str, changes: list[dict]) -> str:
     return "\n".join(out) + "\n"
 
 
-def unified_diff(old: str, new: str) -> str:
+def unified_diff(old: str, new: str, path: str = MANIFEST) -> str:
     return "".join(difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
-                                        fromfile=f"a/{MANIFEST}", tofile=f"b/{MANIFEST}"))
+                                        fromfile=f"a/{path}", tofile=f"b/{path}"))
 
 
 def _evidence_cell(package: str, scored: list[dict]) -> str:
@@ -180,7 +201,9 @@ def pr_text(result: dict, scored: list[dict]) -> tuple[str, str]:
 
 def remediation_node(state: AuditState) -> dict:
     if config.STUBS["remediation"]:
-        return {"patched_manifest": "pyyaml==5.4\nrequests==2.25.0\n", "remediation": {
+        stub_manifest = "pyyaml==5.4\nrequests==2.25.0\n"
+        return {"patched_manifest": stub_manifest, "patched_manifests": {MANIFEST: stub_manifest},
+                "flat_manifest": stub_manifest, "remediation": {
             "changes": [{"package": "pyyaml", "old": "5.3", "new": "5.4", "cves_closed": ["CVE-2020-14343"]}],
             "manual_review": [],
             "not_patched": ["GHSA-pillow-fake"],
@@ -193,16 +216,23 @@ def remediation_node(state: AuditState) -> dict:
     scored = state.get("scored", [])
     result = plan(scored, state.get("bad_versions", []), first_attempt=state.get("verifier_attempts", 0) == 0)
 
-    original, newline = "", "\n"
-    if state.get("repo_dir"):
-        manifest = Path(state["repo_dir"]) / MANIFEST
-        if manifest.exists():
-            original, newline = read_source(manifest)
-    patched = patch_manifest(original, result["changes"]) if result["changes"] else original
+    # requirements.txt and whatever it includes with -r: a pin is patched in the file it lives in.
+    repo_dir = state.get("repo_dir")
+    originals = manifest_files(repo_dir) if repo_dir else {}
+    changed = patch_manifests(originals, result["changes"]) if result["changes"] else {}
+    patched = {**originals, **changed}
     title, body = pr_text(result, scored)
+
+    def on_disk(rel: str, text: str) -> str:
+        """Keep each file's own line endings, so the commit only touches the lines it means to."""
+        return to_source(text, read_source(Path(repo_dir) / rel)[1])
+
     return {
-        "patched_manifest": to_source(patched, newline),   # keep the file's own line endings
-        "remediation": {**result, "diff": unified_diff(original, patched), "pr_title": title, "pr_body": body},
+        "patched_manifest": on_disk(MANIFEST, patched[MANIFEST]) if MANIFEST in patched else "",
+        "patched_manifests": {rel: on_disk(rel, text) for rel, text in changed.items()},
+        "flat_manifest": flatten(patched),            # what the verifier asks pip to resolve
+        "remediation": {**result, "pr_title": title, "pr_body": body,
+                        "diff": "".join(unified_diff(originals[rel], changed[rel], rel) for rel in changed)},
     }
 
 

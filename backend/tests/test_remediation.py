@@ -70,3 +70,23 @@ def test_major_bump_still_takes_the_best_same_major_fix():
     assert [(c["new"], c["cves_closed"]) for c in r["changes"]] == [("2.11.3", ["A"])]
     assert [(c["new"], c["cves_closed"]) for c in r["manual_review"]] == [("3.1.6", ["B"])]
     assert r["not_patched"] == []
+
+
+def test_pins_in_included_files_are_found_and_patched_where_they_live(tmp_path):
+    from app.agents.remediation import patch_manifests
+    from app.tools import syft
+
+    (tmp_path / "requirements").mkdir()
+    (tmp_path / "requirements.txt").write_bytes(b"# used by the host\n-r requirements/prod.txt\n")
+    (tmp_path / "requirements" / "prod.txt").write_bytes(b"-r common.txt\ngunicorn==19.7.1\n")
+    (tmp_path / "requirements" / "common.txt").write_bytes(b"Flask==0.12.2\nJinja2==2.9.6\n")
+
+    files = syft.manifest_files(tmp_path)
+    assert list(files) == ["requirements.txt", "requirements/prod.txt", "requirements/common.txt"]
+    assert [r.name for r in syft.parse_manifest(syft.flatten(files))] == ["gunicorn", "Flask", "Jinja2"]
+    assert "-r" not in syft.flatten(files)
+
+    changed = patch_manifests(files, [{"package": "jinja2", "new": "2.11.3"}, {"package": "urllib3", "new": "1.26.18"}])
+    assert changed["requirements/common.txt"] == "Flask==0.12.2\nJinja2==2.11.3\n"          # patched where it is pinned
+    assert changed["requirements.txt"].splitlines()[-1].startswith("urllib3==1.26.18")     # transitive: root file
+    assert "requirements/prod.txt" not in changed

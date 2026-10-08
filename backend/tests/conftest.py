@@ -31,4 +31,9 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "work")
     monkeypatch.setattr(config, "FORCE_BAD_VERSION", "")
+    # whatever backend/.env says, tests run with the defaults
+    monkeypatch.setattr(config, "GITHUB_OAUTH_SCOPE", "public_repo")
+    monkeypatch.setattr(config, "GITHUB_TOKEN", "")
+    monkeypatch.setattr(config, "MAX_FANOUT", 30)
+    monkeypatch.setattr(config, "MAX_VERIFIER_RETRIES", 2)
     monkeypatch.setattr("app.tools.llm.get_llm", lambda: None)  # tests never call a real model

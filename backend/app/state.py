@@ -16,6 +16,8 @@ class AuditState(TypedDict, total=False):
     scored: list[dict]                 # schemas.ScoredFinding
     remediation: Optional[dict]        # schemas.Remediation
     patched_manifest: Optional[str]    # full text of the patched requirements.txt
+    patched_manifests: dict[str, str]  # every changed requirements file (root and -r includes) -> new text
+    flat_manifest: Optional[str]       # patched manifest with includes inlined, for the resolver check
     verification: Optional[dict]       # schemas.Verification
     verifier_attempts: int
     # versions the verifier rejected: {"package", "version", "reason", "suggest"}

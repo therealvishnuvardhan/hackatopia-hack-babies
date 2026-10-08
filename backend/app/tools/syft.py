@@ -81,6 +81,42 @@ def parse_manifest(text: str) -> list[Requirement]:
 
 
 VCS_PREFIXES = ("git+", "hg+", "svn+", "bzr+")
+INCLUDE = re.compile(r"^\s*(?:-r|--requirement)[ =]\s*(\S+)")
+MAX_MANIFEST_FILES = 20
+
+
+def manifest_files(repo_dir: str | Path) -> dict[str, str]:
+    """{repo-relative path: text} for requirements.txt and every file it includes with `-r`,
+    in include order. Many projects keep the real pins in requirements/common.txt and leave
+    the root file as a one-line include. Text uses \n line endings."""
+    root = Path(repo_dir).resolve()
+    found: dict[str, str] = {}
+
+    def visit(path: Path):
+        try:
+            rel = path.resolve().relative_to(root).as_posix()
+        except ValueError:
+            return                                   # an include pointing outside the repository
+        if rel in found or len(found) >= MAX_MANIFEST_FILES or not path.is_file():
+            return
+        text = path.read_bytes().decode("utf-8", errors="replace").replace("\r\n", "\n")
+        found[rel] = text
+        for line in text.splitlines():
+            m = INCLUDE.match(line)
+            if m:
+                visit(path.parent / m.group(1))
+
+    visit(root / MANIFEST)
+    return found
+
+
+def flatten(files: dict[str, str]) -> str:
+    """All requirement lines of a manifest and its includes as one file, without the include lines."""
+    return "\n".join(line for text in files.values() for line in text.splitlines() if not INCLUDE.match(line)) + "\n"
+
+
+def flat_manifest(repo_dir: str | Path) -> str:
+    return flatten(manifest_files(repo_dir))
 
 
 def requirement_lines(text: str) -> list[str]:
@@ -164,7 +200,7 @@ def prepare_workspace(repo_url: str, progress=lambda msg: None, token: str = "")
         raise SbomError(f"{MANIFEST} not found at the repository root")
 
     # A venv built with credentials may hold private packages: never reuse it for an anonymous run.
-    digest = hashlib.sha256(manifest.read_bytes() + (b"|auth" if token else b"")).hexdigest()
+    digest = hashlib.sha256(flat_manifest(repo_dir).encode() + (b"|auth" if token else b"")).hexdigest()
     fresh = venv_python(venv_dir).exists() and stamp.exists() and stamp.read_text() == digest
     if fresh:
         return {"repo_dir": str(repo_dir), "venv_dir": str(venv_dir), "installed": True}
@@ -183,7 +219,7 @@ def prepare_workspace(repo_url: str, progress=lambda msg: None, token: str = "")
         # One unbuildable pin (e.g. an old sdist with no wheel for this Python) must not hide
         # the rest of the tree: install what we can, the SBOM takes the others from the manifest.
         progress("Full install failed; installing packages one by one")
-        for line in requirement_lines(manifest.read_text(encoding="utf-8", errors="replace")):
+        for line in requirement_lines(flat_manifest(repo_dir)):
             _run([*pip, line], timeout=config.INSTALL_TIMEOUT, cwd=str(repo_dir), token=token)
     stamp.write_text(digest)
     return {"repo_dir": str(repo_dir), "venv_dir": str(venv_dir), "installed": True}
@@ -222,7 +258,7 @@ def _syft(venv_dir: str) -> list[tuple[str, str]]:
 @traceable(name="generate_sbom", run_type="tool")
 def generate_components(repo_dir: str, venv_dir: str, installed: bool) -> tuple[list[dict], str]:
     """Return (schemas.Component dicts, source) where source is syft | pipdeptree | manifest."""
-    manifest_text = (Path(repo_dir) / MANIFEST).read_text(encoding="utf-8", errors="replace")
+    manifest_text = flat_manifest(repo_dir)        # the root file plus everything it includes with -r
     manifest_reqs = parse_manifest(manifest_text)
     external = {r["name"]: r for r in repository_requirements(manifest_text)}
     direct = {normalize(r.name) for r in manifest_reqs} | set(external)
