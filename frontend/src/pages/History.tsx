@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { GitPullRequest, Search } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import { listAudits } from "../api/client";
+import { useAudits } from "../hooks/useAudits";
 import type { AuditSummary, RunStatus } from "../types";
 import { STATUS_LABEL } from "./Dashboard";
 import { Badge } from "@/components/ui/badge";
@@ -21,12 +21,9 @@ const FILTERS: Filter[] = ["all", "awaiting_approval", "completed", "rejected", 
 /** Every audit that has been run, newest first. Kept on the backend, so it survives restarts. */
 export default function History() {
   const navigate = useNavigate();
-  const [audits, setAudits] = useState<AuditSummary[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const { audits, failed } = useAudits();
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
-
-  useEffect(() => { listAudits().then(setAudits).catch(() => { setFailed(true); setAudits([]); }); }, []);
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();

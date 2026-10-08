@@ -33,6 +33,9 @@ def test_second_audit_reports_what_changed_since_the_first(stubs):
     with TestClient(app) as client:
         first = client.post("/audit", json={"repo_url": REPO + "-memory"}).json()["run_id"]
         assert wait_for(client, first, {"awaiting_approval"})["since_last"] is None
+        deadline = time.time() + 5                          # the first audit is remembered just after it pauses
+        while not db.kv_get("memory", "last_audit", REPO + "-memory") and time.time() < deadline:
+            time.sleep(0.02)
         second = client.post("/audit", json={"repo_url": REPO + "-memory"}).json()["run_id"]
         since = wait_for(client, second, {"awaiting_approval"})["since_last"]
         assert since["previous_run_id"] == first and since["new"] == [] and since["unchanged"] == 2
@@ -45,13 +48,13 @@ def test_each_audit_has_its_own_log(stubs):
         deadline = time.time() + 5                          # log rows are written by a background thread
         while time.time() < deadline:
             lines = client.get(f"/audit/{run_id}/logs").json()
-            if any("verifier done" in ln["message"] for ln in lines):
+            if any("remediation done" in ln["message"] for ln in lines):
                 break
             time.sleep(0.1)
         messages = [ln["message"] for ln in lines]
-        assert any(m.startswith("sbom started") for m in messages) and any("triage done" in m for m in messages)
+        assert any(m.startswith("sbom started") for m in messages) and any("risk_analysis done" in m for m in messages)
         assert {ln["run_id"] for ln in lines} == {run_id}
-        assert {"sbom", "triage", "verifier"} <= {ln["agent"] for ln in lines}
+        assert {"sbom", "risk_analysis", "remediation"} <= {ln["agent"] for ln in lines}
         assert client.get("/audit/unknownrun/logs").json() == []
 
 
@@ -112,3 +115,21 @@ def test_deprecations_are_discovered_from_installed_source(tmp_path, monkeypatch
     # the standard library is scanned the same way, for the Python that is running
     name, advice = index.lookup("datetime.datetime.utcnow")
     assert name == "datetime.datetime.utcnow" and "deprecated" in advice.lower()
+
+
+def test_history_is_served_from_memory_after_the_first_load(stubs, monkeypatch):
+    with TestClient(app) as client:
+        run_id = client.post("/audit", json={"repo_url": REPO + "-cached"}).json()["run_id"]
+        wait_for(client, run_id, {"awaiting_approval"})
+        deadline = time.time() + 5
+        while not runs.stored_snapshot(run_id) and time.time() < deadline:
+            time.sleep(0.02)
+        runs.RUNS.clear()                                   # only the stored copy is left
+        assert any(a["run_id"] == run_id for a in client.get("/audits").json())
+
+        def no_database(*_a, **_k):
+            raise AssertionError("history must not query the database again")
+
+        monkeypatch.setattr(db, "list_audits", no_database)
+        rows = client.get("/audits", params={"repo_url": REPO + "-cached"}).json()
+        assert [a["run_id"] for a in rows] == [run_id] and rows[0]["status"] == "awaiting_approval"

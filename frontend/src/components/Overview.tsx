@@ -70,7 +70,7 @@ export default function Overview({ snapshot, onOpen }: Props) {
           <div>
             <div className="font-medium">The dependency list is empty</div>
             <div className="text-xs text-muted-foreground">
-              The requirements could not be installed and no pinned versions were found in requirements.txt or the files it includes.
+              The requirements could not be installed and no pinned versions were found in the requirements file or the files it includes.
               The vulnerability results below are therefore not a clean bill of health. See the Activity tab for the install log.
             </div>
           </div>

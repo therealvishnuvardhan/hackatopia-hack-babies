@@ -13,6 +13,8 @@ def sbom_node(state: AuditState) -> dict:
     return {
         "components": result["components"],
         "sbom_source": result["source"],
+        "manifests": result.get("manifests", []),
+        "sbom_ignored": result.get("ignored", 0),
         "repo_dir": result["repo_dir"],
         "venv_dir": result["venv_dir"] if result["installed"] else None,
     }
@@ -23,4 +25,8 @@ def describe(_state: dict, update: dict) -> tuple[str, str]:
     direct = sum(c["direct"] for c in comps)
     external = sum(c.get("source", "pypi") != "pypi" for c in comps)
     extra = f", {external} from other repositories" if external else ""
-    return "done", f"{len(comps)} components ({direct} direct{extra}) via {update['sbom_source']}"
+    manifests = update.get("manifests") or []
+    where = f" from {', '.join(manifests)}" if manifests and manifests != ["requirements.txt"] else ""
+    ignored = update.get("sbom_ignored") or 0
+    skipped = f"; {ignored} non-Python components in it were not checked" if ignored else ""
+    return "done", f"{len(comps)} components ({direct} direct{extra}) via {update['sbom_source']}{where}{skipped}"

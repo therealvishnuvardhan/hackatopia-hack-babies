@@ -119,7 +119,7 @@ export default function AuditPage({ auth }: { auth: AuthState | null }) {
           <TabsContent value="activity" className="pt-2">
             <div className="grid items-start gap-4 lg:grid-cols-[360px_minmax(0,1fr)]">
               <AgentTimeline events={events} scored={snapshot!.scored} />
-              <LogsPanel runId={runId} refreshKey={events.filter((e) => e.agent !== "reachability").length} traceUrl={snapshot!.trace_url} />
+              <LogsPanel runId={runId} refreshKey={events.filter((e) => !e.worker_id).length} traceUrl={snapshot!.trace_url} />
             </div>
           </TabsContent>
           <TabsContent value="history" className="pt-2">

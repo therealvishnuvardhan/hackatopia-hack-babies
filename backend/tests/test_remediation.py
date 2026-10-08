@@ -90,3 +90,33 @@ def test_pins_in_included_files_are_found_and_patched_where_they_live(tmp_path):
     assert changed["requirements/common.txt"] == "Flask==0.12.2\nJinja2==2.11.3\n"          # patched where it is pinned
     assert changed["requirements.txt"].splitlines()[-1].startswith("urllib3==1.26.18")     # transitive: root file
     assert "requirements/prod.txt" not in changed
+
+
+def test_requirements_are_found_anywhere_in_the_repository(tmp_path):
+    from app.agents.remediation import patch_manifests
+    from app.tools import syft
+
+    def repo(name, files):
+        root = tmp_path / name
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(text.encode())
+        return root
+
+    # the root file wins when it exists
+    assert syft.find_manifests(repo("a", {"requirements.txt": "x==1\n", "backend/requirements.txt": "y==1\n"})) == ["requirements.txt"]
+    # no root file: every requirements.txt at the shallowest depth, never docs / tests / vendored ones
+    mono = repo("b", {"backend/requirements.txt": "flask==1.0\n", "worker/requirements.txt": "celery==4.0\n",
+                      "docs/requirements.txt": "sphinx==1\n", "backend/deep/requirements.txt": "z==1\n",
+                      "node_modules/pkg/requirements.txt": "q==1\n"})
+    assert syft.find_manifests(mono) == ["backend/requirements.txt", "worker/requirements.txt"]
+    assert [r.name for r in syft.parse_manifest(syft.flat_manifest(mono))] == ["flask", "celery"]
+    # no file with the exact name: the most likely differently named one
+    assert syft.find_manifests(repo("c", {"requirements/dev.txt": "a==1\n", "requirements/base.txt": "b==1\n"})) == ["requirements/base.txt"]
+    assert syft.find_manifests(repo("d", {"src/app/requirements-prod.txt": "a==1\n"})) == ["src/app/requirements-prod.txt"]
+    assert syft.find_manifests(repo("e", {"README.md": "nothing here\n"})) == []
+
+    # a pin is patched in the file it lives in; a transitive pin goes to the primary (first) manifest
+    changed = patch_manifests(syft.manifest_files(mono), [{"package": "celery", "new": "5.3.0"}, {"package": "urllib3", "new": "2.0.7"}])
+    assert changed["worker/requirements.txt"] == "celery==5.3.0\n"
+    assert changed["backend/requirements.txt"].splitlines() == ["flask==1.0", "urllib3==2.0.7  # transitive dependency pinned by security audit"]

@@ -34,6 +34,7 @@ async def lifespan(_app: FastAPI):
     logs.setup()
     log.info("starting: storage=%s, langsmith=%s, llm=%s", db.get().kind,
              "on" if config.LANGSMITH_ENABLED else "off", config.LLM_MODEL)
+    await asyncio.to_thread(runs.load_history)       # warm the history so the first dashboard load is instant
     task = asyncio.create_task(_cleanup_loop())
     yield
     task.cancel()

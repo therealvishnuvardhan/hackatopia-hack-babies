@@ -39,7 +39,7 @@ def test_full_flow_over_http(stubs):
         assert events[-1] == ("done", {"status": "awaiting_approval"})
         agents = [(e["agent"], e["status"]) for name, e in events if name == "agent"]
         assert agents[0] == ("sbom", "running") and agents[-1] == ("human_gate", "waiting")
-        workers = {e["worker_id"] for name, e in events if name == "agent" and e["agent"] == "reachability"}
+        workers = {e["worker_id"] for name, e in events if name == "agent" and e["agent"] == "risk_analysis" and e["worker_id"]}
         assert len(workers) == 2
 
         assert client.post(f"/audit/{run_id}/decision", json={"approved": True}).json() == {"status": "resumed"}
@@ -63,3 +63,25 @@ def test_validation_and_404():
         assert client.post("/audit", json={"repo_url": "file:///etc/passwd"}).status_code == 422
         assert client.post("/audit", json={"repo_url": "https://github.com/a/b --upload-pack=x"}).status_code == 422
         assert client.get("/audit/nope").status_code == 404
+
+
+def test_merged_agents_report_as_one_agent_each(stubs):
+    with TestClient(app) as client:
+        run_id = client.post("/audit", json={"repo_url": "https://github.com/example/merged"}).json()["run_id"]
+        wait_for(client, run_id, {"awaiting_approval"})
+        events = [e for name, e in sse(client, run_id) if name == "agent"]
+        assert {e["agent"] for e in events} == {"sbom", "vuln_intel", "risk_analysis", "remediation", "code_fix", "human_gate"}
+        # risk analysis: parallel workers first, then one closing event without a worker id
+        risk = [e for e in events if e["agent"] == "risk_analysis"]
+        assert risk[-1]["worker_id"] is None and risk[-1]["status"] == "done" and "top risk" in risk[-1]["detail"]
+        # remediation: stays running while its proposal is verified, then one done event
+        rem = [(e["status"], e["detail"]) for e in events if e["agent"] == "remediation"]
+        assert [s for s, _ in rem].count("done") == 1 and rem[-1][0] == "done" and "verified on attempt 1" in rem[-1][1]
+        assert any(s == "running" and d.startswith("proposed") for s, d in rem)
+
+
+def test_audits_stored_with_the_old_agent_names_still_load():
+    from app.schemas import AgentEvent
+
+    assert [AgentEvent(agent=a, status="done").agent for a in ("reachability", "triage", "verifier", "sbom")] == [
+        "risk_analysis", "risk_analysis", "remediation", "sbom"]

@@ -9,6 +9,8 @@ class AuditState(TypedDict, total=False):
     repo_dir: Optional[str]            # clone path, set by sbom agent
     venv_dir: Optional[str]            # isolated venv path, set by sbom agent
     sbom_source: str                   # syft | pipdeptree | manifest | cache
+    manifests: list[str]               # requirements files that were audited, primary first
+    sbom_ignored: int                  # non-Python components in a shipped SBOM that were left out
     components: list[dict]             # schemas.Component
     findings: list[dict]               # schemas.Finding
     # parallel reachability workers append here; reducer merges (PRD section 5)

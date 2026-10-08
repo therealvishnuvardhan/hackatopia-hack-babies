@@ -17,8 +17,8 @@ Base URL: `http://localhost:8000`. CORS allows `http://localhost:5173`.
 
 ```ts
 type ReachLevel = "L0" | "L1" | "L2";
-type AgentName = "sbom" | "vuln_intel" | "reachability" | "triage"
-               | "remediation" | "verifier" | "human_gate" | "open_pr";
+type AgentName = "sbom" | "vuln_intel" | "risk_analysis" | "remediation"
+               | "code_fix" | "human_gate" | "open_pr";
 type AgentStatus = "running" | "done" | "failed" | "waiting" | "retry";
 type RunStatus = "running" | "awaiting_approval" | "completed" | "rejected" | "failed";
 
@@ -140,3 +140,11 @@ All browser requests use `credentials: "include"`; the session is an HttpOnly co
 - `GET /health` adds `storage` (`"postgres" | "sqlite"`), `langsmith` and `workspace_ttl_days`.
 - Cloned repositories and their virtualenvs are deleted `WORKSPACE_TTL_DAYS` (default 30) after their last audit; checked at startup and every six hours.
 - The audit page keeps its tab in the URL: `/audit/:runId?tab=findings|fix|sbom|activity`.
+
+## Agents (seven)
+
+`sbom`, `vuln_intel`, `risk_analysis`, `remediation`, `code_fix`, `human_gate`, `open_pr`.
+
+- `risk_analysis` covers reachability and scoring. Its parallel workers emit events with a `worker_id` (the finding id); the agent is finished when its own event without a `worker_id` reports `done`.
+- `remediation` covers proposing and verifying. It emits `running` with detail `proposed ...; verifying`, then `retry` if the check fails (and proposes again), and a single `done` once a proposal is verified.
+- Audits stored under the older names (`reachability`, `triage`, `verifier`) are mapped to the new ones when loaded.

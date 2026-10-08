@@ -14,13 +14,13 @@ that 130 are in packages the code never imports and 1 is reachable, with the fil
 
 ## What it does
 
-1. **SBOM**: clones the repo, installs `requirements.txt` into an isolated virtualenv, lists every direct and transitive package with Syft.
+1. **SBOM**: clones the repo, finds its requirements file, installs it into an isolated virtualenv, lists every direct and transitive package with Syft.
 2. **Vulnerability data**: OSV.dev for advisories, EPSS for exploit probability, CISA KEV for known exploitation.
-3. **Reachability**: for each vulnerability, is the package imported (L1) and is the vulnerable function called (L2), directly or through the library's own code. Otherwise L0.
-4. **Risk score**: `CVSS × reach weight × (1 + EPSS) × KEV boost × direct boost`, with every factor shown.
-5. **Fix**: the smallest safe upgrades, plus rewrites of functions that call vulnerable or deprecated APIs.
-6. **Verification**: OSV is re-queried at the new versions and `pip install --dry-run` must resolve; failures loop back.
-7. **Human gate**: nothing is written to GitHub until someone approves. Then a pull request is opened.
+3. **Risk analysis**: for each vulnerability, in parallel, is the package imported (L1) and is the vulnerable function called (L2), directly or through the library's own code. Otherwise L0. Then every finding is scored: `CVSS × reach weight × (1 + EPSS) × KEV boost × direct boost`, with every factor shown.
+4. **Remediation**: proposes the smallest safe upgrades and verifies them (OSV re-queried at the new versions, `pip install --dry-run` must resolve). A failed check loops back for another proposal.
+5. **Code fix**: rewrites functions that call vulnerable or deprecated APIs.
+6. **Human gate**: nothing is written to GitHub until someone approves.
+7. **Open PR**: the pull request is opened as the approver.
 
 The LLM only reads and writes text (advisory prose, explanations, PR text, function rewrites). Every fact comes from a
 deterministic tool, each LLM output is checked in code, and the whole pipeline runs without a model.
@@ -29,10 +29,10 @@ deterministic tool, each LLM output is checked in code, and the whole pipeline r
 
 ```
 backend/    Python, FastAPI, LangGraph
-  app/agents/   the nine agents (sbom, vuln_intel, reachability, triage, remediation, verifier, code_fix, human_gate, open_pr)
+  app/agents/   the seven agents (sbom, vuln_intel, risk_analysis, remediation, code_fix, human_gate, open_pr)
   app/tools/    OSV, EPSS, KEV, Syft, AST scanner, call graph, deprecations, LLM, GitHub
   app/          graph.py (pipeline), runs.py (run manager), main.py (API), auth.py (OAuth), db.py (storage)
-  tests/        52 tests, no network needed
+  tests/        55 tests, no network needed
 frontend/   React, TypeScript, Vite, Tailwind, shadcn/ui
   src/pages/    Landing, Dashboard, History, AuditPage
 docs/       API_CONTRACT.md
@@ -83,6 +83,19 @@ Syft generates the SBOM; without it the backend falls back to `pipdeptree`. Inst
 `winget install Anchore.Syft` (or see the Syft docs), or drop the binary into `backend/bin/`, or set `SYFT_BIN`.
 `GET /health` reports which one is in use.
 
+### Repositories that already have an SBOM
+
+If the repository contains a CycloneDX (JSON or XML) or SPDX (JSON) SBOM, it is used as it is and none is generated.
+It is found wherever it is and whatever it is called: every `.json` / `.xml` file in the repository is checked by content
+(only version-control, virtualenv and `node_modules` folders are skipped). When there are several, the shallowest
+conventionally named one wins (`bom.json`, `*.cdx.json`, anything in an `sbom/` folder).
+
+- Only its PyPI packages are audited; other ecosystems are counted and skipped.
+- SBOMs inside `tests`, `fixtures`, `examples` or `samples` folders describe sample data, not the project. They are used
+  only when the repository has no requirements file to generate a real SBOM from.
+- A repo with an SBOM but no requirements file can still be audited, but upgrades are then listed as advice instead of a pull request.
+- Set `USE_EXISTING_SBOM=false` to always generate.
+
 ### Demo and development switches
 
 - `USE_STUBS=true`: every agent returns canned data. No network, no installs.
@@ -93,7 +106,7 @@ Syft generates the SBOM; without it the backend falls back to `pipdeptree`. Inst
 ## Using it
 
 1. Sign in with GitHub (optional) and open the dashboard.
-2. Pick one of your repositories or paste a public GitHub URL. The repo needs a `requirements.txt` at its root.
+2. Pick one of your repositories or paste a public GitHub URL. The repo needs a pip requirements file somewhere in it (see below).
 3. Watch the pipeline. The audit page fills in as each agent finishes:
    - **Overview**: how many alerts are reachable, charts, top risks.
    - **Findings**: every vulnerability, sortable by risk or CVSS, with evidence and the score breakdown.
@@ -105,7 +118,7 @@ Syft generates the SBOM; without it the backend falls back to `pipdeptree`. Inst
 
 ```bash
 cd backend
-pytest          # 52 tests, no network; uses a throwaway SQLite file and never calls an LLM
+pytest          # 55 tests, no network; uses a throwaway SQLite file and never calls an LLM
 ```
 
 ```bash
@@ -115,7 +128,7 @@ npx tsc && npm run build
 
 ## Limitations
 
-- Python projects with a root `requirements.txt` only.
+- Python projects with a pip requirements file only (no Poetry, `pyproject.toml` or other ecosystems). The file is looked for in this order: `requirements.txt` at the root; otherwise every `requirements.txt` at the shallowest folder depth it occurs (a monorepo with `backend/` and `worker/` gets both); otherwise one differently named file such as `requirements/base.txt` or `requirements-prod.txt`. Files included with `-r` are followed. `docs`, `tests`, `examples` and vendored folders are not searched.
 - Reachability is static analysis. It misses dynamic calls, and the indirect call chain is matched by name, so it is evidence for review, not proof. L0 means "not imported by your code", not "safe".
 - Installing a target repo's requirements runs that project's install scripts. Isolation is a virtualenv, not a sandbox.
 - Rewritten functions are checked for syntax, signature and the flagged call. They are not run against the project's tests.

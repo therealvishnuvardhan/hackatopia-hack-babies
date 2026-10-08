@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowRight, GitPullRequest, Lock, Play, Search, Star } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import { listAudits, signIn, startAudit } from "../api/client";
+import { signIn, startAudit } from "../api/client";
+import { useAudits } from "../hooks/useAudits";
 import type { AuditSummary, AuthState, RepoOption } from "../types";
 import { GitHubMark } from "../components/Header";
 import UrlForm from "../components/UrlForm";
@@ -24,12 +25,10 @@ interface Props { auth: AuthState | null; repos: RepoOption[]; reposLoading: boo
 /** Repositories of the signed-in user with their latest audit, plus import by URL. */
 export default function Dashboard({ auth, repos, reposLoading }: Props) {
   const navigate = useNavigate();
-  const [audits, setAudits] = useState<AuditSummary[] | null>(null);
+  const { audits } = useAudits();
   const [query, setQuery] = useState("");
   const [starting, setStarting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => { listAudits().then(setAudits).catch(() => setAudits([])); }, []);
 
   // newest audit per repository (the list is already newest first)
   const latest = useMemo(() => {
@@ -52,11 +51,12 @@ export default function Dashboard({ auth, repos, reposLoading }: Props) {
   const q = query.trim().toLowerCase();
   const shown = repos.filter((r) => !q || r.full_name.toLowerCase().includes(q) || (r.description ?? "").toLowerCase().includes(q));
   const done = audits ?? [];
-  const stats = [
-    { label: "Repositories", value: repos.length },
-    { label: "Audits run", value: done.length },
-    { label: "Reachable findings", value: [...latest.values()].reduce((n, a) => n + a.l2, 0), tone: "text-red-400" },
-    { label: "Pull requests opened", value: done.filter((a) => a.pr_url).length, tone: "text-emerald-400" },
+  const auditsLoading = audits === null;     // only before the first response; later visits show cached rows at once
+  const stats: { label: string; value: number; tone?: string; pending: boolean }[] = [
+    { label: "Repositories", value: repos.length, pending: reposLoading },
+    { label: "Audits run", value: done.length, pending: auditsLoading },
+    { label: "Reachable findings", value: [...latest.values()].reduce((n, a) => n + a.l2, 0), tone: "text-red-400", pending: auditsLoading },
+    { label: "Pull requests opened", value: done.filter((a) => a.pr_url).length, tone: "text-emerald-400", pending: auditsLoading },
   ];
 
   return (
@@ -74,7 +74,9 @@ export default function Dashboard({ auth, repos, reposLoading }: Props) {
         {stats.map((s) => (
           <Card key={s.label} size="sm">
             <CardContent>
-              <div className={cn("text-2xl font-semibold tabular-nums", s.value ? s.tone : "")}>{s.value}</div>
+              {s.pending
+                ? <Skeleton className="mb-1 h-7 w-10" />
+                : <div className={cn("text-2xl font-semibold tabular-nums", s.value ? s.tone : "")}>{s.value}</div>}
               <div className="text-xs text-muted-foreground">{s.label}</div>
             </CardContent>
           </Card>
@@ -167,14 +169,15 @@ export default function Dashboard({ auth, repos, reposLoading }: Props) {
         </CardContent>
       </Card>
 
-      {done.length > 0 && (
+      {(auditsLoading || done.length > 0) && (
         <Card>
           <CardHeader>
             <CardTitle>Recent audits</CardTitle>
             <CardAction><Link to="/history" className={buttonVariants({ variant: "ghost", size: "sm" })}>View all <ArrowRight /></Link></CardAction>
           </CardHeader>
           <CardContent>
-            <ul className="divide-y rounded-lg border">
+            {auditsLoading && <div className="flex flex-col gap-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-10 w-full" />)}</div>}
+            <ul className={cn("divide-y rounded-lg border", auditsLoading && "hidden")}>
               {done.slice(0, 5).map((a) => (
                 <li key={a.run_id}>
                   <Link to={`/audit/${a.run_id}`} className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-sm hover:bg-muted/50">

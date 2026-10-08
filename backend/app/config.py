@@ -40,6 +40,8 @@ OFFLINE = _flag("OFFLINE")
 MAX_FANOUT = int(os.getenv("MAX_FANOUT", "30"))
 MAX_FINDINGS = int(os.getenv("MAX_FINDINGS", "250"))
 MAX_CODE_FIXES = int(os.getenv("MAX_CODE_FIXES", "8"))     # functions rewritten per audit
+# Use a CycloneDX / SPDX SBOM committed in the repository instead of generating one.
+USE_EXISTING_SBOM = os.getenv("USE_EXISTING_SBOM", "true").strip().lower() != "false"
 # Cloned repositories and their virtualenvs are deleted this long after their last audit.
 WORKSPACE_TTL_DAYS = float(os.getenv("WORKSPACE_TTL_DAYS", "30"))
 
@@ -74,9 +76,8 @@ _stub = _flag("USE_STUBS")
 STUBS = {
     "sbom": _stub,
     "vuln_intel": _stub,
-    "reachability": _stub,
+    "risk_analysis": _stub,
     "remediation": _stub,
-    "verifier": _stub,
     "code_fix": _stub,
     "open_pr": _stub,
 }

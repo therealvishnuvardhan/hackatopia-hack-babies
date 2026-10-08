@@ -2,13 +2,14 @@
 Change all three together."""
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 ReachLevel = Literal["L0", "L1", "L2"]
 AgentName = Literal[
-    "sbom", "vuln_intel", "reachability", "triage",
-    "remediation", "verifier", "code_fix", "human_gate", "open_pr",
+    "sbom", "vuln_intel", "risk_analysis", "remediation", "code_fix", "human_gate", "open_pr",
 ]
+# Audits stored before reachability+triage and remediation+verifier were merged still load.
+LEGACY_AGENTS = {"reachability": "risk_analysis", "triage": "risk_analysis", "verifier": "remediation"}
 AgentStatus = Literal["running", "done", "failed", "waiting", "retry"]
 RunStatus = Literal["running", "awaiting_approval", "completed", "rejected", "failed"]
 
@@ -116,6 +117,12 @@ class CodeFix(BaseModel):
 
 class AgentEvent(BaseModel):
     agent: AgentName
+
+    @field_validator("agent", mode="before")
+    @classmethod
+    def _legacy_name(cls, value):
+        return LEGACY_AGENTS.get(value, value)
+
     status: AgentStatus
     worker_id: Optional[str] = None
     detail: str = ""

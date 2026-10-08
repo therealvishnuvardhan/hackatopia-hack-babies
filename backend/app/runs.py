@@ -29,6 +29,9 @@ class Run:
         self.status = "running"
         self.error: str | None = None
         self.trace_url: str | None = None
+        # Latest graph state, kept in memory so reading a snapshot never touches the checkpointer
+        # while the graph is writing to it (and never costs a database round trip).
+        self.values: dict = {}
         self.task: asyncio.Task | None = None
         self.config = {"configurable": {"thread_id": run_id}}
 
@@ -41,6 +44,9 @@ class Run:
 
 
 RUNS: dict[str, Run] = {}
+# Summaries of stored audits, loaded from the database once and kept up to date as audits are
+# saved, so the dashboard and history pages do not wait on a database round trip.
+_stored: dict[str, AuditSummary] | None = None
 
 
 def create_run(repo_url: str, user: str | None = None) -> Run:
@@ -89,19 +95,22 @@ async def _execute(run: Run, graph_input) -> None:
     def on_chunk(mode: str, chunk) -> None:      # runs on the event loop
         if mode == "custom":
             run.emit(AgentEvent(**chunk))
+        elif mode == "values":
+            run.values = chunk
         elif "__interrupt__" in chunk:
             run.status = "awaiting_approval"
             run.emit(AgentEvent(agent="human_gate", status="waiting", detail="Awaiting approval"))
 
     def work() -> dict:
         # The synchronous stream keeps database checkpointing off the event loop.
-        for mode, chunk in graph.stream(graph_input, cfg, stream_mode=["updates", "custom"]):
+        for mode, chunk in graph.stream(graph_input, cfg, stream_mode=["updates", "custom", "values"]):
             loop.call_soon_threadsafe(on_chunk, mode, chunk)
         return graph.get_state(run.config).values
 
     try:
         values = await asyncio.to_thread(work)
         await asyncio.sleep(0)                   # let queued on_chunk callbacks run first
+        run.values = values
         if run.status != "awaiting_approval":
             run.status = values.get("status", "completed")
             run.error = values.get("error")
@@ -121,7 +130,7 @@ def _finish(run: Run, trace_id: uuid.UUID) -> None:
 
 
 def snapshot(run: Run) -> AuditSnapshot:
-    v = graph.get_state(run.config).values or {}
+    v = run.values
     return AuditSnapshot(
         run_id=run.id, repo_url=run.repo_url, status=run.status, error=run.error,
         created_at=run.created_at, user=run.user, trace_url=run.trace_url,
@@ -138,8 +147,11 @@ def _persist(run: Run) -> None:
     """Snapshots hold only what the API already serves: no tokens, no repository source."""
     try:
         snap = snapshot(run)
+        summary = _summary(snap)
         db.save_audit(run.id, run.repo_url, run.status, run.user, run.created_at,
-                      _summary(snap).model_dump(), snap.model_dump_json())
+                      summary.model_dump(), snap.model_dump_json())
+        if _stored is not None:
+            _stored[run.id] = summary
         if snap.scored and run.status != "running":
             # Per-repository memory: the next audit of this repo reports what is new or resolved.
             db.kv_put("memory", "last_audit", run.repo_url, {
@@ -169,8 +181,10 @@ def revive(run_id: str) -> Run | None:
     if not snap or snap.status != "awaiting_approval":
         return None
     run = Run(run_id, snap.repo_url, snap.user, snap.created_at)
-    if not graph.get_state(run.config).next:     # no checkpoint to resume from
+    state = graph.get_state(run.config)
+    if not state.next:                           # no checkpoint to resume from
         return None
+    run.values = state.values
     run.status, run.events, run.trace_url = "awaiting_approval", snap.events, snap.trace_url
     RUNS[run_id] = run
     log.info("audit %s restored from its checkpoint", run_id, extra={"run_id": run_id})
@@ -193,12 +207,21 @@ def _summary(s: AuditSnapshot) -> AuditSummary:
     )
 
 
+def load_history() -> dict[str, AuditSummary]:
+    """Stored audit summaries; read from the database on first use (and at startup), then from memory."""
+    global _stored
+    if _stored is None:
+        _stored = {row["run_id"]: AuditSummary.model_validate(row) for row in db.list_audits()}
+    return _stored
+
+
 def history() -> list[AuditSummary]:
     """Every audit, newest first. Runs still in memory are shown with their live status."""
     live = {run_id: _summary(snapshot(run)) for run_id, run in RUNS.items()}
-    stored = [AuditSummary.model_validate(row) for row in db.list_audits()]
-    for row in stored:
-        if row.run_id not in live and row.status == "running":
-            row.status = "failed"                # it was running when the backend stopped
-    merged = {**{r.run_id: r for r in stored}, **live}
+    merged = {}
+    for run_id, row in load_history().items():
+        if run_id not in live and row.status == "running":
+            row = row.model_copy(update={"status": "failed"})   # it was running when the backend stopped
+        merged[run_id] = row
+    merged.update(live)
     return sorted(merged.values(), key=lambda s: -s.created_at)

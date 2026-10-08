@@ -14,10 +14,8 @@ import { cn } from "@/lib/utils";
 const AGENTS: { id: AgentName; label: string; llm?: boolean; hint: string }[] = [
   { id: "sbom", label: "SBOM", hint: "Clone, install, list components" },
   { id: "vuln_intel", label: "Vuln Intel", hint: "OSV, EPSS, CISA KEV" },
-  { id: "reachability", label: "Reachability", llm: true, hint: "One worker per vulnerability" },
-  { id: "triage", label: "Risk Triage", llm: true, hint: "Score and rank" },
-  { id: "remediation", label: "Remediation", llm: true, hint: "Choose safe versions, draft PR" },
-  { id: "verifier", label: "Verifier", hint: "Re-check OSV, dry-run install" },
+  { id: "risk_analysis", label: "Risk Analysis", llm: true, hint: "Reachability per vulnerability, then score and rank" },
+  { id: "remediation", label: "Remediation", llm: true, hint: "Propose safe versions, then verify them" },
   { id: "code_fix", label: "Code Fix", llm: true, hint: "Rewrite vulnerable and deprecated calls" },
   { id: "human_gate", label: "Human Gate", hint: "Your approval" },
   { id: "open_pr", label: "Open PR", hint: "Branch, commit, pull request" },
@@ -79,21 +77,19 @@ export default function AgentTimeline({ events, scored }: Props) {
           {AGENTS.map((agent, index) => {
             const evs = events.filter((e) => e.agent === agent.id);
             const last = evs[evs.length - 1];
-            const isFanOut = agent.id === "reachability";
+            const isFanOut = agent.id === "risk_analysis";
 
             // Parallel workers: latest event per worker id.
             const workers = new Map<string, AgentEvent>();
             if (isFanOut) evs.forEach((e) => e.worker_id && workers.set(e.worker_id, e));
             const finished = [...workers.values()].filter((w) => w.status !== "running").length;
 
-            let status = (last?.status ?? "pending") as StepStatus;
-            if (isFanOut && workers.size) status = finished === workers.size ? "done" : "running";
-
-            const detail = isFanOut
-              ? (workers.size ? `${finished} of ${workers.size} workers finished` : "")
-              : [...evs].reverse().find((e) => e.detail)?.detail ?? "";
+            // The agent's own events (no worker id) decide its status: the workers are only its first step.
+            const own = evs.filter((e) => !e.worker_id);
+            const status = (own.length ? own[own.length - 1].status : evs.length ? "running" : "pending") as StepStatus;
+            const ownDetail = [...own].reverse().find((e) => e.detail)?.detail ?? "";
+            const detail = ownDetail || (workers.size ? `Checking reachability: ${finished} of ${workers.size} done` : "");
             const retries = evs.filter((e) => e.status === "retry").length;
-            const attempts = evs.filter((e) => e.status === "running" && !e.detail).length;
             const started = evs[0]?.ts;
             const ended = status === "running" ? now : last?.ts;
             const elapsed = started && ended ? Math.max(0, ended - started) : null;
@@ -121,9 +117,6 @@ export default function AgentTimeline({ events, scored }: Props) {
                       <Badge variant="outline" className="h-4 border-amber-500/30 bg-amber-500/15 px-1.5 text-[10px] text-amber-400">
                         {retries} {retries === 1 ? "retry" : "retries"}
                       </Badge>
-                    )}
-                    {agent.id === "remediation" && attempts > 1 && (
-                      <Badge variant="outline" className="h-4 border-amber-500/30 bg-amber-500/15 px-1.5 text-[10px] text-amber-400">attempt {attempts}</Badge>
                     )}
                     <span className={cn("ml-auto whitespace-nowrap text-xs tabular-nums", STATUS_TONE[status])}>
                       {STATUS_TEXT[status]}{elapsed !== null && status !== "waiting" ? ` · ${duration(elapsed)}` : ""}

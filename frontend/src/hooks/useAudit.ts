@@ -33,7 +33,7 @@ export function useAudit(runId: string) {
       (e) => {
         setEvents((prev) => [...prev, e]);
         // results appear as each agent finishes, not only at the end
-        if (e.agent !== "reachability" && e.status !== "running") void refresh();
+        if (!e.worker_id && e.status !== "running") void refresh();   // not for each parallel worker
       },
       () => { setStreaming(false); void refresh(); },
     );

@@ -6,10 +6,8 @@ import { cn } from "@/lib/utils";
 const STEPS: { id: AgentName; label: string }[] = [
   { id: "sbom", label: "SBOM" },
   { id: "vuln_intel", label: "Vuln intel" },
-  { id: "reachability", label: "Reachability" },
-  { id: "triage", label: "Triage" },
+  { id: "risk_analysis", label: "Risk analysis" },
   { id: "remediation", label: "Remediation" },
-  { id: "verifier", label: "Verifier" },
   { id: "code_fix", label: "Code fix" },
   { id: "human_gate", label: "Approval" },
   { id: "open_pr", label: "Pull request" },
@@ -28,14 +26,17 @@ const DOT: Record<StepStatus, string> = {
 function statusOf(events: AgentEvent[], id: AgentName): { status: StepStatus; extra: string } {
   const evs = events.filter((e) => e.agent === id);
   if (!evs.length) return { status: "pending", extra: "" };
-  if (id === "reachability") {
-    const workers = new Map<string, AgentEvent>();
-    evs.forEach((e) => e.worker_id && workers.set(e.worker_id, e));
+  // An agent with parallel workers is finished when its own closing event arrives, not when the workers are.
+  const workers = new Map<string, AgentEvent>();
+  evs.forEach((e) => e.worker_id && workers.set(e.worker_id, e));
+  const own = evs.filter((e) => !e.worker_id);
+  const status: StepStatus = own.length ? own[own.length - 1].status : "running";
+  if (workers.size) {
     const done = [...workers.values()].filter((w) => w.status !== "running").length;
-    return { status: workers.size && done === workers.size ? "done" : "running", extra: `${done}/${workers.size}` };
+    return { status, extra: `${done}/${workers.size} checked` };
   }
   const retries = evs.filter((e) => e.status === "retry").length;
-  return { status: evs[evs.length - 1].status, extra: retries ? `${retries} retry` : "" };
+  return { status, extra: retries ? `${retries} ${retries === 1 ? "retry" : "retries"}` : "" };
 }
 
 /** The whole pipeline on one line: where the audit is, at a glance. Details live in the Activity tab. */

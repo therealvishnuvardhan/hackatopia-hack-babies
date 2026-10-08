@@ -1,7 +1,6 @@
-import { useEffect, useState } from "react";
 import { GitPullRequest } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
-import { listAudits } from "../api/client";
+import { useAudits } from "../hooks/useAudits";
 import type { AuditSummary } from "../types";
 import { STATUS_LABEL } from "../pages/Dashboard";
 import { Badge } from "@/components/ui/badge";
@@ -14,12 +13,7 @@ import { cn } from "@/lib/utils";
 
 /** Loads every audit of one repository, newest first. `refreshKey` changes when this run's status does. */
 export function useRepoHistory(repoUrl: string | undefined, refreshKey: string) {
-  const [audits, setAudits] = useState<AuditSummary[] | null>(null);
-  useEffect(() => {
-    if (!repoUrl) return;
-    listAudits(repoUrl).then(setAudits).catch(() => setAudits([]));
-  }, [repoUrl, refreshKey]);
-  return audits;
+  return useAudits(repoUrl, refreshKey, !!repoUrl).audits;
 }
 
 interface Props { repoUrl: string; currentRunId: string; audits: AuditSummary[] | null; }

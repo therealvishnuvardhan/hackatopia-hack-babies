@@ -18,7 +18,7 @@ from langsmith import traceable
 from packaging.requirements import InvalidRequirement, Requirement
 
 from app import config
-from app.tools import cache
+from app.tools import cache, existing_sbom
 from app.tools.versions import normalize
 
 MANIFEST = "requirements.txt"
@@ -85,10 +85,64 @@ INCLUDE = re.compile(r"^\s*(?:-r|--requirement)[ =]\s*(\S+)")
 MAX_MANIFEST_FILES = 20
 
 
+SEARCH_SKIP = {".git", ".venv", "venv", "env", "node_modules", "site-packages", "__pycache__", ".tox", ".eggs",
+               "build", "dist", "docs", "doc", "tests", "test", "examples", "example"}
+SEARCH_DEPTH = 4
+MAX_ROOT_MANIFESTS = 5
+PREFERRED_NAMES = ("base", "common", "prod", "production", "main", "app", "requirements")
+
+
+def find_manifests(repo_dir: str | Path) -> list[str]:
+    """Repo-relative paths of the requirements files to audit; the first is the primary one.
+
+    1. `requirements.txt` at the root, when there is one.
+    2. Otherwise every `requirements.txt` at the shallowest depth it occurs (a monorepo with
+       backend/requirements.txt and worker/requirements.txt gets both).
+    3. Otherwise one differently named file: requirements/base.txt, requirements-prod.txt and so on.
+    Documentation, test, example and vendored directories are not searched.
+    """
+    root = Path(repo_dir)
+    if (root / MANIFEST).is_file():
+        return [MANIFEST]
+
+    exact: list[Path] = []
+    others: list[Path] = []
+    stack = [(root, 0)]
+    while stack:
+        folder, depth = stack.pop()
+        try:
+            entries = sorted(folder.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_dir():
+                if depth < SEARCH_DEPTH and entry.name.lower() not in SEARCH_SKIP and not entry.name.startswith("."):
+                    stack.append((entry, depth + 1))
+            elif entry.name == MANIFEST:
+                exact.append(entry)
+            elif entry.suffix == ".txt" and (entry.name.lower().startswith("requirements") or folder.name.lower() == "requirements"):
+                others.append(entry)
+
+    def rel(p: Path) -> str:
+        return p.relative_to(root).as_posix()
+
+    if exact:
+        shallowest = min(len(p.relative_to(root).parts) for p in exact)
+        return sorted(rel(p) for p in exact if len(p.relative_to(root).parts) == shallowest)[:MAX_ROOT_MANIFESTS]
+    if others:
+        def rank(p: Path) -> tuple:
+            stem = p.stem.lower().replace("requirements", "").strip("-_.") or "requirements"
+            order = PREFERRED_NAMES.index(stem) if stem in PREFERRED_NAMES else len(PREFERRED_NAMES)
+            return (len(p.relative_to(root).parts), order, rel(p))
+        return [rel(min(others, key=rank))]
+    return []
+
+
 def manifest_files(repo_dir: str | Path) -> dict[str, str]:
-    """{repo-relative path: text} for requirements.txt and every file it includes with `-r`,
-    in include order. Many projects keep the real pins in requirements/common.txt and leave
-    the root file as a one-line include. Text uses \n line endings."""
+    """{repo-relative path: text} for the requirements file(s) found by find_manifests() and every
+    file they include with `-r`, in include order; the first key is the primary manifest. Many
+    projects keep the real pins in requirements/common.txt and leave the root file as a one-line
+    include. Text uses \n line endings."""
     root = Path(repo_dir).resolve()
     found: dict[str, str] = {}
 
@@ -106,7 +160,8 @@ def manifest_files(repo_dir: str | Path) -> dict[str, str]:
             if m:
                 visit(path.parent / m.group(1))
 
-    visit(root / MANIFEST)
+    for manifest in find_manifests(root):
+        visit(root / manifest)
     return found
 
 
@@ -195,9 +250,15 @@ def prepare_workspace(repo_url: str, progress=lambda msg: None, token: str = "")
             hint = "" if token else " (private repositories need GitHub sign-in with the repo scope)"
             raise SbomError(f"git clone failed{hint}: {r.stderr.strip()[-300:]}")
 
-    manifest = repo_dir / MANIFEST
-    if not manifest.exists():
-        raise SbomError(f"{MANIFEST} not found at the repository root")
+    manifests = find_manifests(repo_dir)
+    if not manifests:
+        if config.USE_EXISTING_SBOM and existing_sbom.candidates(repo_dir):
+            # Nothing to install, but the repository ships its own SBOM: audit from that.
+            return {"repo_dir": str(repo_dir), "venv_dir": str(venv_dir), "installed": False}
+        raise SbomError("no requirements file was found anywhere in the repository "
+                        "(looked for requirements.txt, requirements/*.txt and requirements-*.txt)")
+    if manifests != [MANIFEST]:
+        progress(f"Using {', '.join(manifests)}")
 
     # A venv built with credentials may hold private packages: never reuse it for an anonymous run.
     digest = hashlib.sha256(flat_manifest(repo_dir).encode() + (b"|auth" if token else b"")).hexdigest()
@@ -214,7 +275,8 @@ def prepare_workspace(repo_url: str, progress=lambda msg: None, token: str = "")
     if r.returncode != 0:
         return {"repo_dir": str(repo_dir), "venv_dir": str(venv_dir), "installed": False}
     pip = [str(venv_python(venv_dir)), "-m", "pip", "install", "--disable-pip-version-check", "--no-input"]
-    r = _run([*pip, "-r", MANIFEST], timeout=config.INSTALL_TIMEOUT, cwd=str(repo_dir), token=token)
+    r = _run([*pip, *[arg for m in manifests for arg in ("-r", m)]],
+             timeout=config.INSTALL_TIMEOUT, cwd=str(repo_dir), token=token)
     if r.returncode != 0:
         # One unbuildable pin (e.g. an old sdist with no wheel for this Python) must not hide
         # the rest of the tree: install what we can, the SBOM takes the others from the manifest.
@@ -317,6 +379,22 @@ def generate_components(repo_dir: str, venv_dir: str, installed: bool) -> tuple[
 def components_for(repo_url: str, progress=lambda msg: None, token: str = "") -> dict:
     """Full SBOM step. Offline runs fall back to the cached component list for this repo."""
     ws = prepare_workspace(repo_url, progress, token)
+    manifests = find_manifests(ws["repo_dir"])
+
+    # An SBOM that is already in the repository is used as it is; one is generated only when missing.
+    shipped = None
+    if config.USE_EXISTING_SBOM:
+        pinned = {normalize(r.name) for r in parse_manifest(flat_manifest(ws["repo_dir"]))} if manifests else set()
+        # With a requirements file to generate from, an SBOM that only exists as a test fixture is not used.
+        shipped = existing_sbom.load(ws["repo_dir"], pinned, allow_fixtures=not manifests)
+    if shipped:
+        progress(f"Using the repository's own SBOM: {shipped['path']}")
+        return {**ws, "components": shipped["components"], "manifests": manifests, "sbom_file": shipped["path"],
+                "ignored": shipped["ignored"], "source": f"existing {shipped['format']} SBOM ({shipped['path']})"}
+
+    if not manifests:
+        raise SbomError("no requirements file was found, and the SBOM files in the repository list no Python packages")
+
     progress("Generating SBOM")
     try:
         comps, source = generate_components(ws["repo_dir"], ws["venv_dir"], ws["installed"])
@@ -327,4 +405,4 @@ def components_for(repo_url: str, progress=lambda msg: None, token: str = "") ->
         source = "cache"
     if source != "manifest":
         cache.put("sbom", repo_url, comps)
-    return {**ws, "components": comps, "source": source}
+    return {**ws, "components": comps, "source": source, "manifests": manifests}

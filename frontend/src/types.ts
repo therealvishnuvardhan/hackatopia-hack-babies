@@ -1,8 +1,7 @@
 // Mirrors backend/app/schemas.py and docs/API_CONTRACT.md. Change all three together.
 export type ReachLevel = "L0" | "L1" | "L2";
 export type AgentName =
-  | "sbom" | "vuln_intel" | "reachability" | "triage"
-  | "remediation" | "verifier" | "code_fix" | "human_gate" | "open_pr";
+  | "sbom" | "vuln_intel" | "risk_analysis" | "remediation" | "code_fix" | "human_gate" | "open_pr";
 export type AgentStatus = "running" | "done" | "failed" | "waiting" | "retry";
 export type RunStatus = "running" | "awaiting_approval" | "completed" | "rejected" | "failed";
 

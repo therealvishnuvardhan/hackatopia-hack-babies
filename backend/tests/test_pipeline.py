@@ -43,7 +43,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr("app.tools.osv.get_vuln", lambda vid: RECORDS[vid])
     monkeypatch.setattr("app.tools.epss.epss_scores", lambda cves: {"CVE-2020-14343": 0.6})
     monkeypatch.setattr("app.tools.kev.kev_set", lambda: set())
-    monkeypatch.setattr("app.agents.verifier.dry_run", lambda text, venv: {"ok": True, "output": ""})
+    monkeypatch.setattr("app.agents.remediation.dry_run", lambda text, venv: {"ok": True, "output": ""})
     opened = []
     monkeypatch.setattr("app.tools.github.create_branch_commit_pr",
                         lambda url, files, title, body, token: opened.append(files) or "https://github.com/o/r/pull/7")
@@ -94,7 +94,7 @@ def test_critic_loop_recovers_from_forced_bad_version(world, monkeypatch):
 
 def test_unresolvable_fix_ends_in_report_without_pr(world, monkeypatch):
     # the original manifest resolves, the patched one does not
-    monkeypatch.setattr("app.agents.verifier.dry_run",
+    monkeypatch.setattr("app.agents.remediation.dry_run",
                         lambda text, venv: {"ok": "5.3" in text, "output": "conflict"})
     _, state = run("real-unresolvable")
     r = state["remediation"]
@@ -122,7 +122,7 @@ def test_nothing_to_patch_and_nothing_to_rewrite_ends_in_a_report(world, tmp_pat
 
 
 def test_verifier_stops_after_max_retries():
-    from app.agents.verifier import route_after_verifier
+    from app.agents.remediation import route_after_verification as route_after_verifier
 
     failed = {"verification": {"ok": False}}
     assert route_after_verifier({**failed, "verifier_attempts": config.MAX_VERIFIER_RETRIES}) == "remediation"
@@ -136,7 +136,7 @@ def test_reject_writes_nothing(world):
 
 
 def test_already_broken_manifest_does_not_block_the_fix(world, monkeypatch):
-    monkeypatch.setattr("app.agents.verifier.dry_run", lambda text, venv: {"ok": False, "output": "no wheel"})
+    monkeypatch.setattr("app.agents.remediation.dry_run", lambda text, venv: {"ok": False, "output": "no wheel"})
     _, state = run("real-baseline")
     v = state["verification"]
     assert v["ok"] and v["attempt"] == 1 and any("inconclusive" in n for n in v["notes"])

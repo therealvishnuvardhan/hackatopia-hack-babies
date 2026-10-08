@@ -1,4 +1,4 @@
-from app.agents.triage import compute_score
+from app.agents.risk_analysis import compute_score
 
 
 def test_reachable_yaml_outranks_unreachable_high_cvss():
